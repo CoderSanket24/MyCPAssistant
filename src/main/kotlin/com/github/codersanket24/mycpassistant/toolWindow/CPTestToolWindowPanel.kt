@@ -5,12 +5,12 @@ import com.github.codersanket24.mycpassistant.runner.TestResult
 import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
@@ -197,8 +197,8 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             val outFile   = testDir?.findChild("${base}_output$n.txt")
                 ?: parentDir?.findChild("${base}_output$n.txt")
 
-            val inputText = VfsUtil.loadText(inputFile)
-            val expText   = outFile?.let { VfsUtil.loadText(it) } ?: ""
+            val inputText = try { VfsUtil.loadText(inputFile) } catch (_: Exception) { "" }
+            val expText   = try { outFile?.let { VfsUtil.loadText(it) } ?: "" } catch (_: Exception) { "" }
             cards.add(TestCaseCard(n, inputText, expText))
             n++
         }
@@ -239,58 +239,81 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     // ── Internal Helpers ───────────────────────────────────────────────────
 
     private fun autoLoadIfSolution(file: VirtualFile) {
-        // Skip only if this exact file is already loaded AND has test cards
-        if (file == currentFile && cards.isNotEmpty() && cards.any { it.getInput().isNotBlank() || it.getExpected().isNotBlank() }) return
-        if (!hasTestCases(project, file)) return
+        val hasTestsOnDisk = hasTestCases(project, file)
+        if (file == currentFile && cards.isNotEmpty()) {
+            val hasLocalContent = cards.size > 1 || cards.any { it.getInput().isNotBlank() || it.getExpected().isNotBlank() }
+            if (hasLocalContent || !hasTestsOnDisk) return
+        }
+        if (!hasTestsOnDisk && !isSolutionFile(project, file)) return
         loadFromFile(file, file.nameWithoutExtension)
     }
 
-    private fun persistCardsToDisk(sourceFile: VirtualFile) {
-        val targetDir = resolveOrCreateTestCasesDir(project, sourceFile) ?: return
-        val base      = sourceFile.nameWithoutExtension
+    private fun resolveActiveSolutionFile(): VirtualFile? =
+        FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+            ?.takeIf { isSolutionFile(project, it) }
 
-        WriteCommandAction.runWriteCommandAction(project) {
-            try {
-                cards.forEachIndexed { i, card ->
-                    val n = i + 1
-                    val inpFile = targetDir.findChild("${base}_input$n.txt")
-                        ?: targetDir.createChildData(this, "${base}_input$n.txt")
-                    val expFile = targetDir.findChild("${base}_output$n.txt")
-                        ?: targetDir.createChildData(this, "${base}_output$n.txt")
-                    VfsUtil.saveText(inpFile, card.getInput())
-                    VfsUtil.saveText(expFile, card.getExpected())
-                }
-            } catch (ex: Exception) {
-                log.warn("Failed to persist test cases to disk: ${ex.message}")
+    private fun resolveTargetSolutionFile(): VirtualFile? =
+        resolveActiveSolutionFile()
+            ?: currentFile
+            ?: FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+
+    private fun persistCardsToDisk(sourceFile: VirtualFile) {
+        ApplicationManager.getApplication().runWriteAction {
+            persistCardsToDiskInWriteAction(sourceFile)
+        }
+    }
+
+    private fun persistCardsToDiskInWriteAction(sourceFile: VirtualFile) {
+        try {
+            val targetDir = resolveOrCreateTestCasesDir(project, sourceFile) ?: return
+            val base      = sourceFile.nameWithoutExtension
+            cards.forEachIndexed { i, card ->
+                val n = i + 1
+                val inpFile = targetDir.findChild("${base}_input$n.txt")
+                    ?: targetDir.createChildData(this, "${base}_input$n.txt")
+                val expFile = targetDir.findChild("${base}_output$n.txt")
+                    ?: targetDir.createChildData(this, "${base}_output$n.txt")
+                VfsUtil.saveText(inpFile, card.getInput())
+                VfsUtil.saveText(expFile, card.getExpected())
             }
+        } catch (ex: Exception) {
+            log.warn("Failed to persist test cases to disk: ${ex.message}")
         }
     }
 
     private fun addCard(input: String, expected: String) {
+        val file = currentFile ?: resolveActiveSolutionFile()
+        if (file != null && file != currentFile) {
+            currentFile = file
+            problemLabel.text = file.nameWithoutExtension
+        }
         val idx  = cards.size + 1
         val card = TestCaseCard(idx, input, expected)
         cards.add(card)
         rebuildCardsBox()
-        currentFile?.let { persistCardsToDisk(it) }
+        file?.let { persistCardsToDisk(it) }
     }
 
     private fun removeCard(card: TestCaseCard) {
         val oldSize = cards.size
         if (cards.size <= 1) {
             card.reset("", "")
+            currentFile?.takeIf { hasTestCases(project, it) }?.let { persistCardsToDisk(it) }
             return
         }
         cards.remove(card)
         rebuildCardsBox()
 
         currentFile?.let { file ->
-            val targetDir = resolveTestCasesDir(project, file) ?: file.parent ?: return@let
-            val base      = file.nameWithoutExtension
-            WriteCommandAction.runWriteCommandAction(project) {
+            val testDir = resolveTestCasesDir(project, file)
+            val base    = file.nameWithoutExtension
+            ApplicationManager.getApplication().runWriteAction {
                 try {
-                    targetDir.findChild("${base}_input$oldSize.txt")?.delete(this)
-                    targetDir.findChild("${base}_output$oldSize.txt")?.delete(this)
-                    persistCardsToDisk(file)
+                    testDir?.findChild("${base}_input$oldSize.txt")?.delete(this)
+                    testDir?.findChild("${base}_output$oldSize.txt")?.delete(this)
+                    file.parent?.findChild("${base}_input$oldSize.txt")?.delete(this)
+                    file.parent?.findChild("${base}_output$oldSize.txt")?.delete(this)
+                    persistCardsToDiskInWriteAction(file)
                 } catch (ex: Exception) {
                     log.warn("Failed to delete test files: ${ex.message}")
                 }
@@ -311,18 +334,14 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     }
 
     private fun onRunAll() {
-        val activeEditorFile = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
-        val file = (if (activeEditorFile != null && hasTestCases(project, activeEditorFile)) activeEditorFile else null)
-            ?: currentFile
-            ?: activeEditorFile
-            ?: run {
-                problemLabel.text = "No file open in editor"
-                return
-            }
+        val file = resolveTargetSolutionFile() ?: run {
+            problemLabel.text = "No file open in editor"
+            return
+        }
 
         val base = file.nameWithoutExtension
 
-        if (cards.isEmpty()) {
+        if (cards.isEmpty() || file != currentFile) {
             loadFromFile(file, base)
         } else {
             currentFile = file
@@ -554,9 +573,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         }
 
         private fun onRunSingle() {
-            val file = currentFile
-                ?: FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
-                ?: return
+            val file = resolveTargetSolutionFile() ?: return
 
             currentFile = file
             problemLabel.text = file.nameWithoutExtension
@@ -633,26 +650,45 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     }
 
     companion object {
+        private fun testCasesIoDir(project: Project): File? {
+            val basePath = project.basePath ?: return null
+            val testDirName = AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" }
+            return File(basePath, testDirName)
+        }
+
         /**
          * Resolves the directory where test cases live.
          * Looks first in `testCasesDirectory` (.cptests/), then falls back to `sourceFile.parent`.
          */
         fun resolveTestCasesDir(project: Project, sourceFile: VirtualFile?): VirtualFile? {
-            val basePath = project.basePath ?: return sourceFile?.parent
-            val testDirName = AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" }
-            val testDir = File(basePath, testDirName)
-            val vDir = VfsUtil.findFileByIoFile(testDir, true)
+            val testDir = testCasesIoDir(project) ?: return sourceFile?.parent
+            // Avoid triggering a synchronous VFS refresh while inside a ReadAction (e.g. AnAction.update on BGT).
+            val refresh = !ApplicationManager.getApplication().isReadAccessAllowed
+            val vDir = VfsUtil.findFileByIoFile(testDir, refresh)
             return vDir ?: sourceFile?.parent
         }
 
         /**
          * Resolves or creates the dedicated testCasesDirectory (.cptests/).
+         * Safe to call either inside an active write action or directly from the EDT.
          */
         fun resolveOrCreateTestCasesDir(project: Project, sourceFile: VirtualFile?): VirtualFile? {
-            val basePath = project.basePath ?: return sourceFile?.parent
-            val testDirName = AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" }
-            val testDir = File(basePath, testDirName)
-            return VfsUtil.createDirectoryIfMissing(testDir.absolutePath) ?: sourceFile?.parent
+            val testDir = testCasesIoDir(project) ?: return sourceFile?.parent
+            val existing = VfsUtil.findFileByIoFile(testDir, false)
+            if (existing != null && existing.isValid) return existing
+
+            val normalizedPath = FileUtil.toSystemIndependentName(testDir.absolutePath)
+            val app = ApplicationManager.getApplication()
+            val created = if (app.isWriteAccessAllowed) {
+                VfsUtil.createDirectoryIfMissing(normalizedPath)
+            } else {
+                var dir: VirtualFile? = null
+                app.runWriteAction {
+                    dir = VfsUtil.createDirectoryIfMissing(normalizedPath)
+                }
+                dir
+            }
+            return created ?: sourceFile?.parent
         }
 
         /**
@@ -663,6 +699,27 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             val testDir = resolveTestCasesDir(project, sourceFile)
             if (testDir?.findChild("${base}_input1.txt") != null) return true
             return sourceFile.parent?.findChild("${base}_input1.txt") != null
+        }
+
+        /**
+         * Returns true if [file] is a CP solution file (already has test cases or is a Java/configured source file
+         * outside the test cases directory).
+         */
+        fun isSolutionFile(project: Project, file: VirtualFile): Boolean {
+            if (file.isDirectory || !file.isValid) return false
+            if (hasTestCases(project, file)) return true
+
+            val testDir = testCasesIoDir(project)
+            if (testDir != null) {
+                val testDirPath = FileUtil.toSystemIndependentName(testDir.absolutePath).trimEnd('/') + "/"
+                val filePath = FileUtil.toSystemIndependentName(file.path)
+                if (filePath.startsWith(testDirPath)) return false
+            }
+
+            val configuredExt = AppSettingsState.getInstance().fileExtension.trim().removePrefix(".")
+            val ext = file.extension ?: return false
+            return ext.equals("java", ignoreCase = true) ||
+                (configuredExt.isNotBlank() && ext.equals(configuredExt, ignoreCase = true))
         }
     }
 }

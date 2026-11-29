@@ -39,6 +39,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>1.0.1</h3>
+        <ul>
+            <li>Fixed a VFS write-access crash when adding custom test cases or running tests before <code>.cptests/</code> exists.</li>
+            <li>Added first-class support for manually created Java/solution files in the <b>CP Tests</b> sidebar.</li>
+            <li>Prevented background test file writes from polluting editor Undo history and guarded read-action VFS lookups.</li>
+        </ul>
         <h3>1.0.0 &mdash; Initial Release</h3>
         <ul>
             <li>Initial public release of MyCPAssistant on JetBrains Marketplace.</li>

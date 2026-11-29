@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+### Fixed
+- Fixed a Virtual File System write-access crash (`Write access is allowed inside write-action only`) when adding custom test cases or running tests on a project where `.cptests/` did not yet exist.
+- Added first-class support for manually created Java/solution files so the **CP Tests** sidebar automatically detects them, binds custom test cases to the active file, and avoids falling back to stale previous problems.
+- Prevented background `.cptests/` saves from polluting the editor Undo stack and guarded test directory lookups against synchronous VFS refreshes during read actions.
+
 ## [1.0.0] - 2026-11-11
 ### Added
 - Initial public release of **MyCPAssistant** on JetBrains Marketplace.
