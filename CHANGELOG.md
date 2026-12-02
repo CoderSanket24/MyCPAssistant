@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-02
+### Fixed
+- Replaced the deprecated `DynamicBundle(String)` constructor call in `MyBundle` with `DynamicBundle(Class<?>, String)` for clean IntelliJ IDEA 2026.3+ compatibility.
+- Replaced deprecated `FileEditorManager.openFile(VirtualFile, boolean)` calls with `FileEditorManager.openEditor(OpenFileDescriptor, boolean)` when opening generated problem files.
+
 ## [1.1.0] - 2026-12-02
 ### Added
 - Native JetBrains New UI icons (`AllIcons`) and rounded pill status badges (`Passed`, `Failed`, `Error`, `TLE`, `Stopped`).

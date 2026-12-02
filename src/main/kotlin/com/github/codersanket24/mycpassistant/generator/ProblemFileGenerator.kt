@@ -11,6 +11,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootModificationUtil
@@ -79,7 +80,10 @@ object ProblemFileGenerator {
 
                 // 4. Open in editor + run config + populate CP Tests panel + notify (EDT)
                 ApplicationManager.getApplication().invokeLater {
-                    FileEditorManager.getInstance(project).openFile(sourceFile, /* focusEditor = */ true)
+                    FileEditorManager.getInstance(project).openEditor(
+                        OpenFileDescriptor(project, sourceFile),
+                        /* focusEditor = */ true,
+                    )
                     CPRunConfigurationManager.createOrUpdate(project, safeName, sourceFile, outDir)
 
                     // Auto-populate the CP Tests tool window with the new test cases

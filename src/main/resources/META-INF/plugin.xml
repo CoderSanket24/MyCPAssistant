@@ -39,6 +39,10 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>1.1.1</h3>
+        <ul>
+            <li>Replaced deprecated <code>DynamicBundle(String)</code> constructor and <code>FileEditorManager.openFile(VirtualFile, boolean)</code> calls for clean IntelliJ IDEA 2026.3+ compatibility.</li>
+        </ul>
         <h3>1.1.0</h3>
         <ul>
             <li>Native JetBrains UI polish with <code>AllIcons</code>, rounded pill status badges, collapsible test cards, and an onboarding empty state.</li>

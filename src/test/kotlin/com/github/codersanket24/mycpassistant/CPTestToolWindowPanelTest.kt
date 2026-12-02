@@ -13,6 +13,7 @@ import com.google.gson.Gson
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.util.Disposer
@@ -96,7 +97,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             """.trimIndent()
         )
         val sourceFile = psiFile.virtualFile
-        FileEditorManager.getInstance(project).openFile(sourceFile, true)
+        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, sourceFile), true)
 
         assertTrue(CPTestToolWindowPanel.isSolutionFile(project, sourceFile))
 
@@ -306,7 +307,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             }
             """.trimIndent()
         ).virtualFile
-        FileEditorManager.getInstance(project).openFile(file, true)
+        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, file), true)
         panel.loadFromFile(file, "SampleDiff")
         assertFalse("Expected test cards view after loading solution file", panel.isShowingEmptyState())
 
@@ -346,7 +347,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
 
         // 5. Clicking Run All on broken Java displays single Compilation Error banner
         val broken = myFixture.addFileToProject("BadSyntax.java", "public class BadSyntax { oops }").virtualFile
-        FileEditorManager.getInstance(project).openFile(broken, true)
+        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, broken), true)
         panel.loadFromFile(broken, "BadSyntax")
         findButton(panel, "Run All")!!.doClick()
 
@@ -391,7 +392,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             }
             """.trimIndent()
         ).virtualFile
-        FileEditorManager.getInstance(project).openFile(solFile, true)
+        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, solFile), true)
         panel.loadFromFile(solFile, "SubmitTest")
         findButton(panel, "Add Test Case")!!.doClick()
 
