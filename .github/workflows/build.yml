@@ -67,7 +67,7 @@ jobs:
 
       # Build plugin
       - name: Build plugin
-        run: ./gradlew buildPlugin
+        run: ./gradlew buildPlugin --no-configuration-cache
 
       # Store an already-built plugin as an artifact for downloading
       - name: Upload artifact
@@ -122,7 +122,7 @@ jobs:
 
       # Run tests
       - name: Run Tests
-        run: ./gradlew check
+        run: ./gradlew check --no-configuration-cache
 
       # Collect Tests Result of failed tests
       - name: Collect Tests Result

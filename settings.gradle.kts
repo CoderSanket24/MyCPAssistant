@@ -18,7 +18,14 @@ plugins {
 dependencyResolutionManagement {
     // Configure all projects' repositories
     repositories {
-        mavenCentral()
+        mavenCentral {
+            content {
+                excludeGroupByRegex("com\\.jetbrains\\.intellij(\\..*)?")
+                excludeGroup("org.jetbrains.intellij.deps")
+                excludeGroup("com.jetbrains.rd")
+                excludeGroup("jetbrains")
+            }
+        }
 
         // IntelliJ Platform Gradle Plugin Repositories Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-repositories-extension.html
         intellijPlatform {

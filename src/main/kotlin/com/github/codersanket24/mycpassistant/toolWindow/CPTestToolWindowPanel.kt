@@ -1,5 +1,6 @@
 package com.github.codersanket24.mycpassistant.toolWindow
 
+import com.github.codersanket24.mycpassistant.actions.CreateCPFileAction
 import com.github.codersanket24.mycpassistant.model.ProblemMetadata
 import com.github.codersanket24.mycpassistant.runner.CPTestRunner
 import com.github.codersanket24.mycpassistant.runner.CopyCodeFormatter
@@ -15,11 +16,7 @@ import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
-import com.intellij.ide.DataManager
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.openapi.actionSystem.ActionUiKind
-import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -699,17 +696,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     }
 
     private fun triggerCreateCpFileAction() {
-        val action = ActionManager.getInstance().getAction("MyCPAssistant.CreateCPFile") ?: return
-        val dataContext = DataManager.getInstance().getDataContext(this)
-        val event = AnActionEvent.createEvent(
-            action,
-            dataContext,
-            null,
-            "CPTestToolWindowEmptyState",
-            ActionUiKind.NONE,
-            null,
-        )
-        action.actionPerformed(event)
+        CreateCPFileAction.promptAndCreate(project)
     }
 
     private fun onRunAll() {
