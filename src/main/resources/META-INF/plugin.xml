@@ -39,6 +39,15 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>1.1.0</h3>
+        <ul>
+            <li>Native JetBrains UI polish with <code>AllIcons</code>, rounded pill status badges, collapsible test cards, and an onboarding empty state.</li>
+            <li>Added side-by-side <b>Diff</b> viewer, <b>Accept</b> output helper, <b>Debug (stderr)</b> output viewer, and a single dismissible <b>Compilation Error</b> banner.</li>
+            <li>Added live <b>Stop</b> cancellation, incremental per-test streaming, and <b>Re-run Failed</b> button.</li>
+            <li>Added <b>Copy</b> / <b>Copy as Main</b> submission formatter (strips <code>package</code> &amp; renames public class to <code>Main</code>).</li>
+            <li>Persisted problem metadata (judge time/memory limits and clickable problem link) in <code>.cptests/</code>.</li>
+            <li>Added live Competitive Companion server status pill + automatic port restart and upgraded Settings UI (folder pickers, whitespace/float tolerance options, timeout config, template reset).</li>
+        </ul>
         <h3>1.0.1</h3>
         <ul>
             <li>Fixed a VFS write-access crash when adding custom test cases or running tests before <code>.cptests/</code> exists.</li>

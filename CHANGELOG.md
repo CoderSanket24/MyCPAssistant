@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-02
+### Added
+- Native JetBrains New UI icons (`AllIcons`) and rounded pill status badges (`Passed`, `Failed`, `Error`, `TLE`, `Stopped`).
+- Collapsible test case cards with chevron toggles, double-click header collapse, Expand/Collapse All button, and optional auto-collapse for passing tests.
+- Side-by-side **Diff** viewer (`DiffManager`) on failed/timed-out tests, **Accept** output button, and quick **Copy Input** action.
+- Captured `System.err` debug output displayed cleanly in a dedicated **Debug (stderr)** box on test cards.
+- One-click **Copy** solution button (with `Copy as Main` option stripping `package ...;` and renaming `public class` to `Main` for AtCoder/CSES/CodeChef).
+- Single dismissible **Compilation Error** banner at the top of the panel instead of duplicating compiler errors on every card.
+- Cooperative **Stop** button + live compile/test progress status and **Re-run Failed** action.
+- Per-problem metadata persistence (`.meta.json`) displaying judge group, time/memory limits, clickable **Open Problem** URL link, and judge time-limit enforcement.
+- Onboarding empty state with **Create CP File** and **Settings** quick actions.
+- Live Competitive Companion server status pill in the footer (click to restart) with automatic port restart when updated in Settings.
+- Upgraded Settings UI with folder chooser buttons, file extension combo box, configurable timeout, strict whitespace matching, floating-point epsilon tolerance, auto-collapse toggle, `Copy as Main` toggle, and **Reset to Default** template button.
+
 ## [1.0.1] - 2026-11-29
 ### Fixed
 - Fixed a Virtual File System write-access crash (`Write access is allowed inside write-action only`) when adding custom test cases or running tests on a project where `.cptests/` did not yet exist.
