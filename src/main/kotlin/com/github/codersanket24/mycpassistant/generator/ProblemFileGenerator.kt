@@ -1,8 +1,10 @@
 package com.github.codersanket24.mycpassistant.generator
 
 import com.github.codersanket24.mycpassistant.model.ProblemData
+import com.github.codersanket24.mycpassistant.model.ProblemMetadata
 import com.github.codersanket24.mycpassistant.runner.CPRunConfigurationManager
 import com.github.codersanket24.mycpassistant.settings.AppSettingsState
+import com.google.gson.GsonBuilder
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -31,6 +33,7 @@ import java.time.LocalDate
 object ProblemFileGenerator {
 
     private val log = thisLogger()
+    private val metaGson = GsonBuilder().setPrettyPrinting().create()
     private const val NOTIFICATION_GROUP = "MyCPAssistant"
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -66,6 +69,12 @@ object ProblemFileGenerator {
                     val n = idx + 1
                     writeFile(testVDir, "${safeName}_input$n.txt",  tc.input)
                     writeFile(testVDir, "${safeName}_output$n.txt", tc.output)
+                }
+
+                // 3b. Persist problem metadata alongside tests for time limits & problem links
+                if (problem.url.isNotBlank() || problem.tests.isNotEmpty() || problem.group != "Manual") {
+                    val metaJson = metaGson.toJson(ProblemMetadata.from(problem))
+                    writeFile(testVDir, "${safeName}.meta.json", metaJson)
                 }
 
                 // 4. Open in editor + run config + populate CP Tests panel + notify (EDT)

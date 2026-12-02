@@ -41,6 +41,15 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
      */
     var fileExtension: String = ".java"
 
+    /** Default per-test timeout in milliseconds when a problem has no metadata time limit. */
+    var defaultTimeoutMs: Int = 5000
+
+    /** When true, compares expected and actual output without trimming whitespace differences. */
+    var strictWhitespace: Boolean = false
+
+    /** Optional floating-point tolerance (e.g. "1e-6"). Blank disables numeric tolerance matching. */
+    var floatTolerance: String = ""
+
     /**
      * Multi-line code template written to the generated solution file.
      *
@@ -63,7 +72,18 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
         testCasesDirectory = state.testCasesDirectory.ifBlank { ".cptests" }
         listenerPort       = state.listenerPort
         fileExtension      = state.fileExtension
+        defaultTimeoutMs   = state.defaultTimeoutMs.takeIf { it > 0 } ?: 5000
+        strictWhitespace   = state.strictWhitespace
+        floatTolerance     = state.floatTolerance
         codeTemplate       = state.codeTemplate
+    }
+
+    /** Parses [floatTolerance] if set to a positive finite double, otherwise returns null. */
+    fun parsedFloatTolerance(): Double? {
+        val raw = floatTolerance.trim()
+        if (raw.isEmpty()) return null
+        val parsed = raw.toDoubleOrNull() ?: return null
+        return parsed.takeIf { it.isFinite() && it > 0.0 }
     }
 
     // ── Companion ──────────────────────────────────────────────────────────

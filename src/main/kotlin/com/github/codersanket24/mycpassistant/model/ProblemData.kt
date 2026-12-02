@@ -46,3 +46,25 @@ data class TestCase(
     val input: String = "",
     val output: String = "",
 )
+
+/**
+ * Lightweight problem metadata persisted inside `.cptests/<name>.meta.json`
+ * so time/memory limits and problem links survive tab switches and IDE restarts.
+ */
+data class ProblemMetadata(
+    val name: String = "",
+    val group: String = "",
+    val url: String = "",
+    val timeLimit: Long = 2000L,
+    val memoryLimit: Int = 256,
+) {
+    companion object {
+        fun from(problem: ProblemData) = ProblemMetadata(
+            name = problem.name,
+            group = problem.group,
+            url = problem.url,
+            timeLimit = problem.timeLimit,
+            memoryLimit = problem.memoryLimit,
+        )
+    }
+}

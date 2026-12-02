@@ -1,7 +1,6 @@
 package com.github.codersanket24.mycpassistant.runner
 
-import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.execution.process.CapturingProcessHandler
+import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -12,6 +11,9 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.max
 
 /**
  * Compiles and runs CP solution test cases.
@@ -22,21 +24,48 @@ import java.util.concurrent.TimeUnit
  * Reads live in-memory content from [FileDocumentManager] so unsaved changes
  * are compiled and executed without forcing the user to hit Ctrl+S.
  *
- * ### Full result broadcasting
- * Errors (e.g. compilation failure or read errors) are broadcast to ALL test cases
- * so no card in the UI is left stuck in the "Running..." state.
+ * ### Single compilation error + incremental per-test updates
+ * Compilation runs once per batch. Errors are surfaced once via `compileError`
+ * rather than duplicated across every card, and individual test outcomes stream
+ * back via `onSingleComplete` as each test finishes.
  *
- * ### Stdin via daemon thread
- * Process stdin is fed in a separate daemon thread to avoid deadlock on output buffers.
+ * ### Cooperative cancellation
+ * Callers receive a [RunHandle] to abort in-flight compilation or running processes.
  */
 object CPTestRunner {
 
     private val log = thisLogger()
     const val TEST_TIMEOUT_MS    = 5_000
     const val COMPILE_TIMEOUT_MS = 30_000
+    private const val MAX_STDERR_CHARS = 16_000
 
     /**
-     * Entry-point — safe to call from the EDT (e.g. button click).
+     * Handle returned by [runTests] / [runAll] allowing the caller to cancel an active run.
+     */
+    class RunHandle {
+        private val cancelledFlag = AtomicBoolean(false)
+
+        @Volatile
+        private var activeProcess: Process? = null
+
+        val isCancelled: Boolean get() = cancelledFlag.get()
+
+        internal fun attachProcess(process: Process?) {
+            activeProcess = process
+            if (cancelledFlag.get() && process != null) {
+                process.destroyForcibly()
+            }
+        }
+
+        fun cancel() {
+            if (cancelledFlag.compareAndSet(false, true)) {
+                activeProcess?.destroyForcibly()
+            }
+        }
+    }
+
+    /**
+     * Backwards-compatible entry point — safe to call from the EDT.
      */
     fun runAll(
         project: Project,
@@ -44,32 +73,85 @@ object CPTestRunner {
         testCases: List<Pair<String, String>>,
         onStart: () -> Unit = {},
         onComplete: (List<TestResult>) -> Unit,
-    ) {
-        if (testCases.isEmpty()) {
+    ): RunHandle {
+        val indexed = testCases.mapIndexed { idx, (inp, exp) -> TestCaseInput(idx + 1, inp, exp) }
+        if (indexed.isEmpty()) {
+            onStart()
             onComplete(emptyList())
-            return
+            return RunHandle()
         }
         onStart()
+        return runTests(
+            project = project,
+            sourceFile = sourceFile,
+            testCases = indexed,
+            onComplete = { summary -> onComplete(summary.results) },
+        )
+    }
+
+    /**
+     * Compiles [sourceFile] once and executes [testCases] sequentially with streaming progress,
+     * cancellation support, stderr capture, and configurable matching rules.
+     */
+    fun runTests(
+        project: Project,
+        sourceFile: VirtualFile,
+        testCases: List<TestCaseInput>,
+        timeoutMs: Long = resolveDefaultTimeoutMs(),
+        strictWhitespace: Boolean = resolveStrictWhitespace(),
+        floatTolerance: Double? = resolveFloatTolerance(),
+        onPhaseChange: (String) -> Unit = {},
+        onSingleComplete: (TestResult) -> Unit = {},
+        onCompileError: (String) -> Unit = {},
+        onComplete: (RunSummary) -> Unit,
+    ): RunHandle {
+        val handle = RunHandle()
+        if (testCases.isEmpty()) {
+            onComplete(RunSummary(emptyList()))
+            return handle
+        }
+
+        val effectiveTimeout = timeoutMs.coerceAtLeast(100L)
 
         ApplicationManager.getApplication().executeOnPooledThread {
-            val results = try {
-                executeAll(sourceFile, testCases)
+            val summary = try {
+                executeBatch(
+                    sourceFile = sourceFile,
+                    testCases = testCases,
+                    handle = handle,
+                    timeoutMs = effectiveTimeout,
+                    strictWhitespace = strictWhitespace,
+                    floatTolerance = floatTolerance,
+                    onPhaseChange = onPhaseChange,
+                    onSingleComplete = onSingleComplete,
+                    onCompileError = onCompileError,
+                )
             } catch (ex: Exception) {
                 log.warn("CPTestRunner: unexpected error", ex)
-                testCases.mapIndexed { idx, (inp, exp) ->
-                    TestResult(idx + 1, inp, exp, "", TestResult.Status.ERROR, 0L, "Unexpected error: ${ex.message}")
+                val errorResults = testCases.map { tc ->
+                    TestResult(tc.index, tc.input, tc.expected, "", TestResult.Status.ERROR, 0L, "Unexpected error: ${ex.message}")
                 }
+                RunSummary(errorResults)
             }
-            ApplicationManager.getApplication().invokeLater { onComplete(results) }
+            invokeOnEdt { onComplete(summary) }
         }
+
+        return handle
     }
 
     // ── Core pipeline ──────────────────────────────────────────────────────
 
-    private fun executeAll(
+    private fun executeBatch(
         sourceFile: VirtualFile,
-        testCases: List<Pair<String, String>>,
-    ): List<TestResult> {
+        testCases: List<TestCaseInput>,
+        handle: RunHandle,
+        timeoutMs: Long,
+        strictWhitespace: Boolean,
+        floatTolerance: Double?,
+        onPhaseChange: (String) -> Unit,
+        onSingleComplete: (TestResult) -> Unit,
+        onCompileError: (String) -> Unit,
+    ): RunSummary {
         val className = sourceFile.nameWithoutExtension
         val workDir   = createTempWorkDir(className)
 
@@ -78,9 +160,12 @@ object CPTestRunner {
             val sourceContent = readVfsContent(sourceFile)
             if (sourceContent == null) {
                 val errorMsg = "Cannot read source file: ${sourceFile.name}"
-                return testCases.mapIndexed { idx, (inp, exp) ->
-                    TestResult(idx + 1, inp, exp, "", TestResult.Status.ERROR, 0L, errorMsg)
-                }
+                invokeOnEdt { onCompileError(errorMsg) }
+                return RunSummary(emptyList(), compileError = errorMsg)
+            }
+
+            if (handle.isCancelled) {
+                return cancelledSummary(testCases, emptyList(), onSingleComplete)
             }
 
             // 2. Write to temp file for javac
@@ -89,40 +174,118 @@ object CPTestRunner {
             srcFile.writeText(sourceContent, Charsets.UTF_8)
 
             // 3. Compile
+            invokeOnEdt { onPhaseChange("Compiling ${sourceFile.name}...") }
             val classOutDir = File(workDir, "classes").also { it.mkdirs() }
-            val compileError = compileSingleFile(srcFile, classOutDir)
-            if (compileError != null) {
-                val errorMsg = "Compilation failed:\n$compileError"
-                return testCases.mapIndexed { idx, (inp, exp) ->
-                    TestResult(idx + 1, inp, exp, "", TestResult.Status.ERROR, 0L, errorMsg)
-                }
+            val compileOutcome = compileSingleFile(srcFile, classOutDir, handle)
+
+            if (handle.isCancelled || compileOutcome.cancelled) {
+                return cancelledSummary(testCases, emptyList(), onSingleComplete)
             }
 
-            // 4. Detect FQCN
+            if (compileOutcome.error != null) {
+                invokeOnEdt { onCompileError(compileOutcome.error) }
+                return RunSummary(emptyList(), compileError = compileOutcome.error)
+            }
+
+            // 4. Detect FQCN & runtime
             val mainClass = detectMainClass(sourceContent, className)
             val javaExe   = resolveJavaExe()
 
-            // 5. Run each test case
-            testCases.mapIndexed { idx, (input, expected) ->
-                runSingleTest(javaExe, classOutDir.absolutePath, mainClass, idx + 1, input, expected)
+            // 5. Run each test case sequentially, streaming updates as each finishes
+            val results = mutableListOf<TestResult>()
+            val total = testCases.size
+            for ((pos, tc) in testCases.withIndex()) {
+                if (handle.isCancelled) {
+                    return cancelledSummary(testCases.drop(pos), results, onSingleComplete)
+                }
+
+                invokeOnEdt { onPhaseChange("Running test #${tc.index} (${pos + 1}/$total)...") }
+                val res = runSingleTest(
+                    javaExe = javaExe,
+                    classPath = classOutDir.absolutePath,
+                    mainClass = mainClass,
+                    testCase = tc,
+                    timeoutMs = timeoutMs,
+                    strictWhitespace = strictWhitespace,
+                    floatTolerance = floatTolerance,
+                    handle = handle,
+                )
+                results.add(res)
+                invokeOnEdt { onSingleComplete(res) }
+
+                if (handle.isCancelled) {
+                    val remaining = testCases.drop(pos + 1)
+                    return cancelledSummary(remaining, results, onSingleComplete)
+                }
             }
+
+            RunSummary(results, compileError = null, cancelled = false)
         } finally {
             workDir.deleteRecursively()
         }
     }
 
+    private fun cancelledSummary(
+        remaining: List<TestCaseInput>,
+        completed: List<TestResult>,
+        onSingleComplete: (TestResult) -> Unit,
+    ): RunSummary {
+        val all = completed.toMutableList()
+        for (tc in remaining) {
+            val stopped = TestResult(tc.index, tc.input, tc.expected, "", TestResult.Status.STOPPED, 0L)
+            all.add(stopped)
+            invokeOnEdt { onSingleComplete(stopped) }
+        }
+        return RunSummary(all, cancelled = true)
+    }
+
     // ── Compilation ────────────────────────────────────────────────────────
 
-    private fun compileSingleFile(srcFile: File, classOutDir: File): String? {
+    private data class CompileOutcome(val error: String? = null, val cancelled: Boolean = false)
+
+    private fun compileSingleFile(srcFile: File, classOutDir: File, handle: RunHandle): CompileOutcome {
         val javacExe = resolveJavacExe()
         return try {
-            val cmd = GeneralCommandLine(javacExe, "-d", classOutDir.absolutePath, srcFile.absolutePath)
-                .withCharset(StandardCharsets.UTF_8)
-            val out = CapturingProcessHandler(cmd).runProcess(COMPILE_TIMEOUT_MS)
-            if (out.exitCode == 0) null
-            else out.stderr.ifBlank { "javac exited with code ${out.exitCode}" }
+            val process = ProcessBuilder(
+                javacExe,
+                "-encoding", "UTF-8",
+                "-d", classOutDir.absolutePath,
+                srcFile.absolutePath,
+            ).start()
+            handle.attachProcess(process)
+
+            val stdoutFuture = CompletableFuture.supplyAsync {
+                process.inputStream.readBytes().toString(StandardCharsets.UTF_8)
+            }
+            val stderrFuture = CompletableFuture.supplyAsync {
+                process.errorStream.readBytes().toString(StandardCharsets.UTF_8)
+            }
+
+            val finished = process.waitFor(COMPILE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            handle.attachProcess(null)
+
+            if (handle.isCancelled) {
+                process.destroyForcibly()
+                return CompileOutcome(cancelled = true)
+            }
+
+            if (!finished) {
+                process.destroyForcibly()
+                return CompileOutcome(error = "Compilation timed out after ${COMPILE_TIMEOUT_MS / 1000}s.")
+            }
+
+            val stdout = try { stdoutFuture.get(2, TimeUnit.SECONDS) } catch (_: Exception) { "" }
+            val stderr = try { stderrFuture.get(2, TimeUnit.SECONDS) } catch (_: Exception) { "" }
+            val exitCode = process.exitValue()
+            if (exitCode == 0) {
+                CompileOutcome()
+            } else {
+                val msg = (stderr.ifBlank { stdout }).trim().ifBlank { "javac exited with code $exitCode" }
+                CompileOutcome(error = msg)
+            }
         } catch (ex: Exception) {
-            "javac error: ${ex.message}"
+            handle.attachProcess(null)
+            CompileOutcome(error = "javac error: ${ex.message}")
         }
     }
 
@@ -132,15 +295,22 @@ object CPTestRunner {
         javaExe: String,
         classPath: String,
         mainClass: String,
-        index: Int,
-        input: String,
-        expected: String,
+        testCase: TestCaseInput,
+        timeoutMs: Long,
+        strictWhitespace: Boolean,
+        floatTolerance: Double?,
+        handle: RunHandle,
     ): TestResult {
         val start = System.currentTimeMillis()
+        val index = testCase.index
+        val input = testCase.input
+        val expected = testCase.expected
+
         return try {
             val process = ProcessBuilder(javaExe, "-cp", classPath, mainClass).start()
+            handle.attachProcess(process)
 
-            // Feed stdin in daemon thread
+            // Feed stdin in daemon thread to avoid pipe deadlock on large inputs
             Thread {
                 try { process.outputStream.use { it.write(input.toByteArray(StandardCharsets.UTF_8)) } }
                 catch (_: Exception) {}
@@ -153,41 +323,122 @@ object CPTestRunner {
                 process.errorStream.readBytes().toString(StandardCharsets.UTF_8)
             }
 
-            val finished = process.waitFor(TEST_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             val elapsed  = System.currentTimeMillis() - start
+            handle.attachProcess(null)
+
+            if (handle.isCancelled) {
+                process.destroyForcibly()
+                val partial = try { stdoutFuture.get(500, TimeUnit.MILLISECONDS) } catch (_: Exception) { "" }
+                val stderr = try { stderrFuture.get(500, TimeUnit.MILLISECONDS) } catch (_: Exception) { "" }
+                    .trimEnd().take(MAX_STDERR_CHARS)
+                return TestResult(index, input, expected, partial, TestResult.Status.STOPPED, elapsed, stderr = stderr)
+            }
 
             if (!finished) {
                 process.destroyForcibly()
                 val partial = try { stdoutFuture.get(1, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                return TestResult(index, input, expected, partial, TestResult.Status.TIMEOUT, elapsed)
+                val stderr = try { stderrFuture.get(1, TimeUnit.SECONDS) } catch (_: Exception) { "" }
+                    .trimEnd().take(MAX_STDERR_CHARS)
+                return TestResult(index, input, expected, partial, TestResult.Status.TIMEOUT, elapsed, stderr = stderr)
             }
 
             val stdout   = stdoutFuture.get(2, TimeUnit.SECONDS)
-            val stderr   = stderrFuture.get(2, TimeUnit.SECONDS)
+            val stderr   = stderrFuture.get(2, TimeUnit.SECONDS).trimEnd().take(MAX_STDERR_CHARS)
             val exitCode = process.exitValue()
 
             when {
                 exitCode != 0 -> TestResult(
-                    index, input, expected, stdout, TestResult.Status.ERROR, elapsed,
-                    "Exit code $exitCode\n${stderr.take(400)}"
+                    index = index,
+                    input = input,
+                    expected = expected,
+                    got = stdout,
+                    status = TestResult.Status.ERROR,
+                    timeMs = elapsed,
+                    errorMsg = "Exit code $exitCode",
+                    stderr = stderr,
                 )
-                // If expected output is empty or matches stdout, consider it PASS
-                expected.isBlank() || outputMatches(expected, stdout) -> TestResult(
-                    index, input, expected, stdout, TestResult.Status.PASS, elapsed
+                expected.isBlank() || outputMatches(expected, stdout, strictWhitespace, floatTolerance) -> TestResult(
+                    index = index,
+                    input = input,
+                    expected = expected,
+                    got = stdout,
+                    status = TestResult.Status.PASS,
+                    timeMs = elapsed,
+                    stderr = stderr,
                 )
                 else -> TestResult(
-                    index, input, expected, stdout, TestResult.Status.FAIL, elapsed
+                    index = index,
+                    input = input,
+                    expected = expected,
+                    got = stdout,
+                    status = TestResult.Status.FAIL,
+                    timeMs = elapsed,
+                    stderr = stderr,
                 )
             }
         } catch (ex: Exception) {
-            TestResult(
-                index, input, expected, "", TestResult.Status.ERROR,
-                System.currentTimeMillis() - start, ex.message ?: "Unknown error"
-            )
+            handle.attachProcess(null)
+            if (handle.isCancelled) {
+                TestResult(index, input, expected, "", TestResult.Status.STOPPED, System.currentTimeMillis() - start)
+            } else {
+                TestResult(
+                    index, input, expected, "", TestResult.Status.ERROR,
+                    System.currentTimeMillis() - start, ex.message ?: "Unknown error"
+                )
+            }
         }
     }
 
-    // ── Helpers ────────────────────────────────────────────────────────────
+    // ── Matching & Helpers ─────────────────────────────────────────────────
+
+    /**
+     * Compares [expected] and [got] outputs using whitespace rules and optional numeric tolerance.
+     */
+    internal fun outputMatches(
+        expected: String,
+        got: String,
+        strictWhitespace: Boolean = false,
+        floatTolerance: Double? = null,
+    ): Boolean {
+        val normExpected = expected.replace("\r\n", "\n")
+        val normGot = got.replace("\r\n", "\n")
+
+        val exactMatch = if (strictWhitespace) {
+            normExpected == normGot
+        } else {
+            fun normalize(s: String) = s.trim().lines().map { it.trimEnd() }.dropLastWhile { it.isEmpty() }
+            normalize(normExpected) == normalize(normGot)
+        }
+        if (exactMatch) return true
+
+        val tol = floatTolerance?.takeIf { it.isFinite() && it > 0.0 } ?: return false
+        return matchesWithFloatTolerance(normExpected, normGot, tol)
+    }
+
+    private fun matchesWithFloatTolerance(expected: String, got: String, tolerance: Double): Boolean {
+        val expLines = expected.trim().lines()
+        val gotLines = got.trim().lines()
+        if (expLines.size != gotLines.size) return false
+
+        for (lineIdx in expLines.indices) {
+            val expTokens = expLines[lineIdx].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val gotTokens = gotLines[lineIdx].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (expTokens.size != gotTokens.size) return false
+
+            for (tokIdx in expTokens.indices) {
+                val e = expTokens[tokIdx]
+                val g = gotTokens[tokIdx]
+                if (e == g) continue
+
+                val ed = e.toDoubleOrNull()
+                val gd = g.toDoubleOrNull()
+                if (ed == null || gd == null || !ed.isFinite() || !gd.isFinite()) return false
+                if (abs(ed - gd) > tolerance * max(1.0, abs(ed))) return false
+            }
+        }
+        return true
+    }
 
     /** Reads the live editor content — includes unsaved changes, safe from any thread. */
     private fun readVfsContent(vf: VirtualFile): String? = try {
@@ -200,16 +451,33 @@ object CPTestRunner {
     }
 
     /** Extracts the FQCN by scanning source text for a package declaration. */
-    private fun detectMainClass(sourceContent: String, className: String): String {
+    internal fun detectMainClass(sourceContent: String, className: String): String {
         val pkg = Regex("""^\s*package\s+([\w.]+)""", RegexOption.MULTILINE)
             .find(sourceContent)?.groupValues?.getOrNull(1)
         return if (!pkg.isNullOrBlank()) "$pkg.$className" else className
     }
 
-    /** Right-trims each line, drops trailing blank lines, then compares. */
-    private fun outputMatches(expected: String, got: String): Boolean {
-        fun norm(s: String) = s.trim().lines().map { it.trimEnd() }.dropLastWhile { it.isEmpty() }
-        return norm(expected) == norm(got)
+    private fun resolveDefaultTimeoutMs(): Long = try {
+        AppSettingsState.getInstance().defaultTimeoutMs.takeIf { it > 0 }?.toLong() ?: TEST_TIMEOUT_MS.toLong()
+    } catch (_: Exception) {
+        TEST_TIMEOUT_MS.toLong()
+    }
+
+    private fun resolveStrictWhitespace(): Boolean = try {
+        AppSettingsState.getInstance().strictWhitespace
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun resolveFloatTolerance(): Double? = try {
+        AppSettingsState.getInstance().parsedFloatTolerance()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun invokeOnEdt(block: () -> Unit) {
+        val app = ApplicationManager.getApplication()
+        if (app != null) app.invokeLater(block) else block()
     }
 
     private fun resolveJavaExe(): String {
