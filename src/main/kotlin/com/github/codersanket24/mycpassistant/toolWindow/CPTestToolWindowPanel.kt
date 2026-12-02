@@ -5,15 +5,26 @@ import com.github.codersanket24.mycpassistant.runner.CPTestRunner
 import com.github.codersanket24.mycpassistant.runner.RunSummary
 import com.github.codersanket24.mycpassistant.runner.TestCaseInput
 import com.github.codersanket24.mycpassistant.runner.TestResult
+import com.github.codersanket24.mycpassistant.settings.AppSettingsConfigurable
 import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.google.gson.Gson
+import com.intellij.diff.DiffContentFactory
+import com.intellij.diff.DiffManager
+import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.ide.DataManager
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
@@ -26,12 +37,16 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Insets
+import java.awt.datatransfer.StringSelection
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -97,9 +112,8 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         isVisible = false
     }
 
-    private val statsBadge = JBLabel("").apply {
+    private val statsBadge = PillLabel("").apply {
         font = font.deriveFont(Font.BOLD, 11f)
-        border = JBUI.Borders.empty(2, 6)
         isVisible = false
     }
 
@@ -109,18 +123,27 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         isVisible = false
     }
 
-    private val rerunFailedButton = JButton("↻ Failed").apply {
-        font = font.deriveFont(Font.PLAIN, 11f)
-        margin = Insets(4, 8, 4, 8)
-        toolTipText = "Re-run failed, error, and timed-out test cases"
+    private val collapseAllButton = compactIconButton(
+        icon = AllIcons.Actions.Collapseall,
+        tooltip = "Collapse or expand all test cases",
+    ) { toggleCollapseAll() }.apply {
         isVisible = false
-        addActionListener { onRunFailed() }
     }
 
-    private val runAllButton = JButton("▶ Run All").apply {
+    private val rerunFailedButton = compactIconButton(
+        icon = AllIcons.Actions.Restart,
+        tooltip = "Re-run failed, error, and timed-out test cases",
+        text = "Failed",
+    ) { onRunFailed() }.apply {
+        font = font.deriveFont(Font.PLAIN, 11f)
+        isVisible = false
+    }
+
+    private val runAllButton = JButton("Run All", AllIcons.Actions.Execute).apply {
         font = font.deriveFont(Font.BOLD, 12f)
         margin = Insets(4, 10, 4, 10)
         toolTipText = "Compile and run all test cases"
+        isFocusPainted = false
         addActionListener {
             if (activeRunHandle != null) onStopRun() else onRunAll()
         }
@@ -156,12 +179,13 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 font = font.deriveFont(Font.BOLD, 12f)
                 foreground = failColor
             }
-            val closeBtn = JButton("✕").apply {
-                preferredSize = Dimension(22, 20)
-                margin = Insets(0, 0, 0, 0)
-                toolTipText = "Dismiss compilation error"
+            val closeBtn = compactIconButton(
+                icon = AllIcons.Actions.Close,
+                tooltip = "Dismiss compilation error",
+                size = Dimension(22, 20),
+            ) { hideCompileError() }.apply {
                 isContentAreaFilled = false
-                addActionListener { hideCompileError() }
+                border = BorderFactory.createEmptyBorder()
             }
             add(title, BorderLayout.WEST)
             add(closeBtn, BorderLayout.EAST)
@@ -169,6 +193,11 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         add(topRow, BorderLayout.NORTH)
         add(compileErrorScroll, BorderLayout.CENTER)
     }
+
+    // ── Center Deck (Onboarding Empty State <-> Test Cards) ───────────────
+    private val centerCardLayout = CardLayout()
+    private val centerDeck = JPanel(centerCardLayout)
+    private var showingEmptyState = true
 
     // ── Cards Container (Scrollable) ───────────────────────────────────────
     private val cardsBox = JPanel().apply {
@@ -207,6 +236,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             }
             val actionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
                 isOpaque = false
+                add(collapseAllButton)
                 add(rerunFailedButton)
                 add(runAllButton)
             }
@@ -222,13 +252,16 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         }
         add(topStack, BorderLayout.NORTH)
 
-        // Center: Scrollable Cards
+        // Center: Empty State + Scrollable Cards
         val scrollPane = JBScrollPane(cardsBox).apply {
             border = BorderFactory.createEmptyBorder()
             verticalScrollBar.unitIncrement = 16
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
         }
-        add(scrollPane, BorderLayout.CENTER)
+        centerDeck.add(buildEmptyStatePanel(), CARD_EMPTY)
+        centerDeck.add(scrollPane, CARD_TESTS)
+        showCenterCard(empty = true)
+        add(centerDeck, BorderLayout.CENTER)
 
         // Footer: "+ Add Test Case"
         val footer = JPanel(FlowLayout(FlowLayout.CENTER, 0, 6)).apply {
@@ -237,10 +270,11 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border()),
                 JBUI.Borders.empty(4)
             )
-            val addBtn = JButton("＋ Add Test Case").apply {
+            val addBtn = JButton("Add Test Case", AllIcons.General.Add).apply {
                 font = font.deriveFont(Font.PLAIN, 12f)
                 margin = Insets(4, 12, 4, 12)
                 toolTipText = "Add a new blank test case"
+                isFocusPainted = false
                 addActionListener { addCard("", "") }
             }
             add(addBtn)
@@ -291,9 +325,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         runGeneration++
         activeRunHandle?.cancel()
         activeRunHandle = null
-        runAllButton.text = "▶ Run All"
-        runAllButton.toolTipText = "Compile and run all test cases"
-        runAllButton.isEnabled = true
+        setRunButtonIdle()
 
         currentFile = sourceFile
         problemLabel.text = problemName
@@ -346,14 +378,18 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     /** Called by [com.github.codersanket24.mycpassistant.actions.RunCPTestsAction]. */
     fun onRunAllPublic() = onRunAll()
 
+    /** Visible state helper (primarily for verification & tests). */
+    fun isShowingEmptyState(): Boolean = showingEmptyState
+
+    /** Returns true when at least one card exists and every card is collapsed. */
+    fun areAllCardsCollapsed(): Boolean = cards.isNotEmpty() && cards.all { !it.isCardExpanded() }
+
     // ── Internal Helpers ───────────────────────────────────────────────────
 
     private fun autoLoadIfSolution(file: VirtualFile) {
+        if (activeRunHandle != null) return
+        if (file == currentFile && cards.isNotEmpty()) return
         val hasTestsOnDisk = hasTestCases(project, file)
-        if (file == currentFile && cards.isNotEmpty()) {
-            val hasLocalContent = cards.size > 1 || cards.any { it.getInput().isNotBlank() || it.getExpected().isNotBlank() }
-            if (hasLocalContent || !hasTestsOnDisk) return
-        }
         if (!hasTestsOnDisk && !isSolutionFile(project, file)) return
         loadFromFile(file, file.nameWithoutExtension)
     }
@@ -439,8 +475,119 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             cardsBox.add(Box.createVerticalStrut(10))
         }
         cardsBox.add(Box.createVerticalGlue())
+        collapseAllButton.isVisible = cards.isNotEmpty()
+        updateCollapseAllButtonVisual()
+        showCenterCard(empty = cards.isEmpty())
         cardsBox.revalidate()
         cardsBox.repaint()
+    }
+
+    private fun toggleCollapseAll() {
+        if (cards.isEmpty()) return
+        val shouldExpand = cards.all { !it.isCardExpanded() }
+        cards.forEach { it.setExpanded(shouldExpand) }
+        updateCollapseAllButtonVisual()
+    }
+
+    private fun updateCollapseAllButtonVisual() {
+        val allCollapsed = cards.isNotEmpty() && cards.all { !it.isCardExpanded() }
+        collapseAllButton.icon = if (allCollapsed) AllIcons.Actions.Expandall else AllIcons.Actions.Collapseall
+        collapseAllButton.toolTipText = if (allCollapsed) "Expand all test cases" else "Collapse all test cases"
+    }
+
+    private fun showCenterCard(empty: Boolean) {
+        showingEmptyState = empty
+        centerCardLayout.show(centerDeck, if (empty) CARD_EMPTY else CARD_TESTS)
+    }
+
+    private fun setRunButtonIdle() {
+        runAllButton.text = "Run All"
+        runAllButton.icon = AllIcons.Actions.Execute
+        runAllButton.toolTipText = "Compile and run all test cases"
+        runAllButton.isEnabled = true
+    }
+
+    private fun setRunButtonRunning() {
+        runAllButton.text = "Stop"
+        runAllButton.icon = AllIcons.Actions.Suspend
+        runAllButton.toolTipText = "Stop the active test run"
+        runAllButton.isEnabled = true
+    }
+
+    private fun buildEmptyStatePanel(): JPanel {
+        val container = JPanel(BorderLayout()).apply {
+            background = UIUtil.getPanelBackground()
+            border = JBUI.Borders.empty(24, 16)
+        }
+        val inner = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            alignmentX = Component.CENTER_ALIGNMENT
+        }
+
+        val title = JBLabel("MyCPAssistant", AllIcons.Actions.Execute, SwingConstants.CENTER).apply {
+            font = font.deriveFont(Font.BOLD, 15f)
+            alignmentX = Component.CENTER_ALIGNMENT
+        }
+        val subtitle = JBLabel("Ready for Competitive Programming").apply {
+            font = font.deriveFont(Font.PLAIN, 12f)
+            foreground = UIUtil.getContextHelpForeground()
+            alignmentX = Component.CENTER_ALIGNMENT
+        }
+        val hint1 = JBLabel("1. Click Competitive Companion in your browser to parse a problem.").apply {
+            font = font.deriveFont(Font.PLAIN, 12f)
+            alignmentX = Component.CENTER_ALIGNMENT
+        }
+        val hint2 = JBLabel("2. Or open any Java file / click Create CP File to add custom tests.").apply {
+            font = font.deriveFont(Font.PLAIN, 12f)
+            alignmentX = Component.CENTER_ALIGNMENT
+        }
+
+        val createBtn = JButton("Create CP File", AllIcons.General.Add).apply {
+            isFocusPainted = false
+            addActionListener { triggerCreateCpFileAction() }
+        }
+        val settingsBtn = JButton("Settings", AllIcons.General.Settings).apply {
+            isFocusPainted = false
+            addActionListener {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, AppSettingsConfigurable::class.java)
+            }
+        }
+        val btnRow = JPanel(FlowLayout(FlowLayout.CENTER, 8, 0)).apply {
+            isOpaque = false
+            alignmentX = Component.CENTER_ALIGNMENT
+            add(createBtn)
+            add(settingsBtn)
+        }
+
+        inner.add(Box.createVerticalGlue())
+        inner.add(title)
+        inner.add(Box.createVerticalStrut(6))
+        inner.add(subtitle)
+        inner.add(Box.createVerticalStrut(16))
+        inner.add(hint1)
+        inner.add(Box.createVerticalStrut(4))
+        inner.add(hint2)
+        inner.add(Box.createVerticalStrut(16))
+        inner.add(btnRow)
+        inner.add(Box.createVerticalGlue())
+
+        container.add(inner, BorderLayout.CENTER)
+        return container
+    }
+
+    private fun triggerCreateCpFileAction() {
+        val action = ActionManager.getInstance().getAction("MyCPAssistant.CreateCPFile") ?: return
+        val dataContext = DataManager.getInstance().getDataContext(this)
+        val event = AnActionEvent.createEvent(
+            action,
+            dataContext,
+            null,
+            "CPTestToolWindowEmptyState",
+            ActionUiKind.NONE,
+            null,
+        )
+        action.actionPerformed(event)
     }
 
     private fun onRunAll() {
@@ -501,9 +648,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         val testCases = targetCards.map { TestCaseInput(it.cardIndex(), it.getInput(), it.getExpected()) }
         val timeoutMs = resolveRunTimeoutMs()
 
-        runAllButton.text = "■ Stop"
-        runAllButton.toolTipText = "Stop the active test run"
-        runAllButton.isEnabled = true
+        setRunButtonRunning()
         rerunFailedButton.isVisible = false
         statsBadge.isVisible = false
         runStatusLabel.text = "Starting..."
@@ -545,17 +690,14 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
 
     private fun finishRunUi(summary: RunSummary) {
         activeRunHandle = null
-        runAllButton.text = "▶ Run All"
-        runAllButton.toolTipText = "Compile and run all test cases"
-        runAllButton.isEnabled = true
+        setRunButtonIdle()
         runStatusLabel.isVisible = false
         cards.forEach { it.setRunControlsEnabled(true) }
 
         if (summary.compileError != null) {
             showCompileError(summary.compileError)
             cards.forEach { it.clearRunningState() }
-            statsBadge.text = "Compile Error"
-            statsBadge.foreground = failColor
+            statsBadge.applyStyle("Compile Error", failColor, PillLabel.FAIL_BG, failBorder)
             statsBadge.isVisible = true
             rerunFailedButton.isVisible = false
         } else {
@@ -571,11 +713,11 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                     it.lastStatus == TestResult.Status.STOPPED
             }
 
-            statsBadge.text = if (summary.cancelled) "Stopped ($passedCount / $totalCards)" else "$passedCount / $totalCards Passed"
-            statsBadge.foreground = when {
-                summary.cancelled -> timeoutColor
-                passedCount == totalCards && totalCards > 0 -> passColor
-                else -> failColor
+            val badgeText = if (summary.cancelled) "Stopped ($passedCount / $totalCards)" else "$passedCount / $totalCards Passed"
+            when {
+                summary.cancelled -> statsBadge.applyStyle(badgeText, timeoutColor, PillLabel.TIMEOUT_BG, errorBorder)
+                passedCount == totalCards && totalCards > 0 -> statsBadge.applyStyle(badgeText, passColor, PillLabel.PASS_BG, passBorder)
+                else -> statsBadge.applyStyle(badgeText, failColor, PillLabel.FAIL_BG, failBorder)
             }
             statsBadge.isVisible = true
             rerunFailedButton.isVisible = hasFailures
@@ -644,30 +786,42 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
 
         var lastStatus: TestResult.Status? = null
             private set
+        private var expanded = true
+
+        private val collapseBtn = compactIconButton(
+            icon = AllIcons.General.ChevronDown,
+            tooltip = "Collapse or expand test case",
+            size = Dimension(20, 20),
+        ) {
+            setExpanded(!expanded)
+            updateCollapseAllButtonVisual()
+        }.apply {
+            isContentAreaFilled = false
+            border = BorderFactory.createEmptyBorder()
+        }
 
         private val titleLabel  = JBLabel("Test #$index").apply {
             font = font.deriveFont(Font.BOLD, 12f)
         }
-        private val statusBadge = JBLabel("● Not run").apply {
-            font = font.deriveFont(Font.PLAIN, 11f)
+        private val statusBadge = PillLabel("Not run").apply {
+            font = font.deriveFont(Font.BOLD, 10.5f)
             foreground = JBColor.GRAY
         }
         private val timeLabel   = JBLabel("").apply {
             foreground = UIUtil.getContextHelpForeground()
             font       = font.deriveFont(10f)
         }
-        private val runOneBtn   = JButton("▶").apply {
-            preferredSize = Dimension(32, 22)
-            margin        = Insets(0, 0, 0, 0)
-            toolTipText   = "Run only this test case"
-            addActionListener { onRunSingle() }
-        }
-        private val deleteBtn   = JButton("✕").apply {
-            preferredSize = Dimension(24, 22)
-            margin        = Insets(0, 0, 0, 0)
-            toolTipText   = "Delete this test case"
-            foreground    = JBColor.GRAY
-            addActionListener { removeCard(this@TestCaseCard) }
+        private val runOneBtn   = compactIconButton(
+            icon = AllIcons.Actions.Execute,
+            tooltip = "Run only this test case",
+            size = Dimension(26, 22),
+        ) { onRunSingle() }
+        private val deleteBtn   = compactIconButton(
+            icon = AllIcons.Actions.Close,
+            tooltip = "Delete this test case",
+            size = Dimension(24, 22),
+        ) { removeCard(this@TestCaseCard) }.apply {
+            isContentAreaFilled = false
         }
 
         // Text Areas
@@ -683,14 +837,61 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         private val gotScroll      = makeScrollPane(gotArea,      minLines = 2, maxLines = 10)
         private val stderrScroll   = makeScrollPane(stderrArea,   minLines = 1, maxLines = 6)
 
+        private val copyInputBtn = compactIconButton(
+            icon = AllIcons.Actions.Copy,
+            tooltip = "Copy input to clipboard",
+            size = Dimension(22, 18),
+        ) {
+            CopyPasteManager.getInstance().setContents(StringSelection(inputArea.text))
+        }.apply {
+            isContentAreaFilled = false
+            border = BorderFactory.createEmptyBorder()
+        }
+
         private val gotHeaderLabel = sectionLabel("Output:")
+        private val acceptOutputBtn = compactIconButton(
+            icon = AllIcons.Actions.Checked,
+            tooltip = "Use actual output as Expected",
+            text = "Accept",
+        ) {
+            expectedArea.text = gotArea.text
+            currentFile?.let { persistCardsToDisk(it) }
+        }.apply {
+            font = font.deriveFont(Font.PLAIN, 10f)
+            isVisible = false
+        }
+
+        private var lastResultExpected: String = ""
+
+        private val diffBtn = compactIconButton(
+            icon = AllIcons.Actions.Diff,
+            tooltip = "Compare Expected vs Actual output side-by-side",
+            text = "Diff",
+        ) {
+            showSideBySideDiff(expectedArea.text.ifBlank { lastResultExpected }, gotArea.text)
+        }.apply {
+            font = font.deriveFont(Font.PLAIN, 10f)
+            isVisible = false
+        }
+
         private val gotPanel       = JPanel().apply {
             layout   = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
             isVisible = false
             alignmentX = Component.LEFT_ALIGNMENT
 
-            add(gotHeaderLabel)
+            val gotHeaderRow = JPanel(BorderLayout()).apply {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+                    isOpaque = false
+                    add(acceptOutputBtn)
+                    add(diffBtn)
+                }
+                add(gotHeaderLabel, BorderLayout.WEST)
+                add(rightBtns, BorderLayout.EAST)
+            }
+            add(gotHeaderRow)
             add(Box.createVerticalStrut(3))
             add(gotScroll)
         }
@@ -707,6 +908,33 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             add(stderrScroll)
         }
 
+        private val cardBodyPanel = JPanel().apply {
+            layout   = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+
+            val inputHeaderRow = JPanel(BorderLayout()).apply {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                add(sectionLabel("Input:"), BorderLayout.WEST)
+                add(copyInputBtn, BorderLayout.EAST)
+            }
+
+            add(Box.createVerticalStrut(8))
+            add(inputHeaderRow)
+            add(Box.createVerticalStrut(3))
+            add(inputScroll)
+            add(Box.createVerticalStrut(8))
+
+            add(sectionLabel("Expected:"))
+            add(Box.createVerticalStrut(3))
+            add(expectedScroll)
+            add(Box.createVerticalStrut(8))
+
+            add(gotPanel)
+            add(stderrPanel)
+        }
+
         init {
             background = UIUtil.getPanelBackground()
             alignmentX = Component.LEFT_ALIGNMENT
@@ -715,13 +943,14 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 JBUI.Borders.empty(8, 10)
             )
 
-            // Header Row: [Test #N] [Status Badge] ──── [Time] [▶] [✕]
+            // Header Row: [▾] [Test #N] [Status Pill] ──── [Time] [▶] [✕]
             val cardHeader = JPanel(BorderLayout()).apply {
                 isOpaque   = false
                 alignmentX = Component.LEFT_ALIGNMENT
 
                 val left = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
                     isOpaque = false
+                    add(collapseBtn)
                     add(titleLabel)
                     add(statusBadge)
                 }
@@ -733,29 +962,24 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 }
                 add(left,  BorderLayout.WEST)
                 add(right, BorderLayout.EAST)
+                addMouseListener(object : MouseAdapter() {
+                    override fun mouseClicked(e: MouseEvent) {
+                        if (e.clickCount == 2) {
+                            setExpanded(!expanded)
+                            updateCollapseAllButtonVisual()
+                        }
+                    }
+                })
             }
 
-            // Body Column
+            // Root Stack
             val body = JPanel().apply {
                 layout   = BoxLayout(this, BoxLayout.Y_AXIS)
                 isOpaque = false
                 alignmentX = Component.LEFT_ALIGNMENT
 
                 add(cardHeader)
-                add(Box.createVerticalStrut(8))
-
-                add(sectionLabel("Input:"))
-                add(Box.createVerticalStrut(3))
-                add(inputScroll)
-                add(Box.createVerticalStrut(8))
-
-                add(sectionLabel("Expected:"))
-                add(Box.createVerticalStrut(3))
-                add(expectedScroll)
-                add(Box.createVerticalStrut(8))
-
-                add(gotPanel)
-                add(stderrPanel)
+                add(cardBodyPanel)
             }
 
             add(body, BorderLayout.CENTER)
@@ -769,9 +993,20 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         }
 
         // ── Accessors & Helpers ─────────────────────────────────────────────
-        fun cardIndex()   = index
-        fun getInput()    = inputArea.text
-        fun getExpected() = expectedArea.text
+        fun cardIndex()      = index
+        fun getInput()       = inputArea.text
+        fun getExpected()    = expectedArea.text
+        fun isCardExpanded() = expanded
+
+        fun setExpanded(expand: Boolean) {
+            expanded = expand
+            cardBodyPanel.isVisible = expand
+            collapseBtn.icon = if (expand) AllIcons.General.ChevronDown else AllIcons.General.ChevronRight
+            revalidate()
+            repaint()
+            this@CPTestToolWindowPanel.revalidate()
+            this@CPTestToolWindowPanel.repaint()
+        }
 
         fun setRunControlsEnabled(enabled: Boolean) {
             runOneBtn.isEnabled = enabled
@@ -789,20 +1024,22 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             expectedArea.text = expected
             gotArea.text      = ""
             stderrArea.text   = ""
-            statusBadge.text  = "● Not run"
-            statusBadge.foreground = JBColor.GRAY
+            statusBadge.applyStyle("Not run", JBColor.GRAY, PillLabel.NEUTRAL_BG, PillLabel.NEUTRAL_BORDER)
             timeLabel.text    = ""
             gotPanel.isVisible = false
+            diffBtn.isVisible  = false
+            acceptOutputBtn.isVisible = false
             stderrPanel.isVisible = false
-            revalidate()
-            repaint()
+            setExpanded(true)
         }
 
         fun setRunning() {
-            statusBadge.text       = "⟳ Running..."
-            statusBadge.foreground = JBColor.namedColor("ProgressBar.progressColor", JBColor(Color(0, 120, 215), Color(80, 160, 240)))
+            val runningColor = JBColor.namedColor("ProgressBar.progressColor", JBColor(Color(0, 120, 215), Color(80, 160, 240)))
+            statusBadge.applyStyle("Running...", runningColor, PillLabel.RUNNING_BG, runningColor)
             timeLabel.text         = ""
             gotPanel.isVisible     = false
+            diffBtn.isVisible      = false
+            acceptOutputBtn.isVisible = false
             stderrPanel.isVisible  = false
             revalidate()
             repaint()
@@ -811,20 +1048,21 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         fun clearRunningState() {
             if (statusBadge.text.contains("Running")) {
                 lastStatus = null
-                statusBadge.text = "● Not run"
-                statusBadge.foreground = JBColor.GRAY
+                statusBadge.applyStyle("Not run", JBColor.GRAY, PillLabel.NEUTRAL_BG, PillLabel.NEUTRAL_BORDER)
                 gotPanel.isVisible = false
+                diffBtn.isVisible = false
+                acceptOutputBtn.isVisible = false
                 stderrPanel.isVisible = false
             }
         }
 
         fun showResult(r: TestResult) {
             lastStatus = r.status
+            lastResultExpected = r.expected
             when (r.status) {
                 TestResult.Status.PASS -> {
-                    statusBadge.text       = "✓ Passed"
-                    statusBadge.foreground = passColor
-                    gotHeaderLabel.text    = "Output: ✓ Matches expected"
+                    statusBadge.applyStyle("Passed", passColor, PillLabel.PASS_BG, passBorder)
+                    gotHeaderLabel.text    = "Output: Matches expected"
                     gotHeaderLabel.foreground = passColor
                     gotScroll.border       = BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(passBorder, 2, true),
@@ -832,9 +1070,8 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                     )
                 }
                 TestResult.Status.FAIL -> {
-                    statusBadge.text       = "✗ Failed"
-                    statusBadge.foreground = failColor
-                    gotHeaderLabel.text    = "Output: ✗ Did not match"
+                    statusBadge.applyStyle("Failed", failColor, PillLabel.FAIL_BG, failBorder)
+                    gotHeaderLabel.text    = "Output: Did not match"
                     gotHeaderLabel.foreground = failColor
                     gotScroll.border       = BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(failBorder, 2, true),
@@ -842,8 +1079,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                     )
                 }
                 TestResult.Status.ERROR -> {
-                    statusBadge.text       = "! Error"
-                    statusBadge.foreground = errorColor
+                    statusBadge.applyStyle("Error", errorColor, PillLabel.ERROR_BG, errorBorder)
                     gotHeaderLabel.text    = "Error output:"
                     gotHeaderLabel.foreground = errorColor
                     gotScroll.border       = BorderFactory.createCompoundBorder(
@@ -852,8 +1088,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                     )
                 }
                 TestResult.Status.TIMEOUT -> {
-                    statusBadge.text       = "⌛ Timeout"
-                    statusBadge.foreground = timeoutColor
+                    statusBadge.applyStyle("TLE", timeoutColor, PillLabel.TIMEOUT_BG, errorBorder)
                     gotHeaderLabel.text    = "Output before timeout:"
                     gotHeaderLabel.foreground = timeoutColor
                     gotScroll.border       = BorderFactory.createCompoundBorder(
@@ -862,8 +1097,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                     )
                 }
                 TestResult.Status.STOPPED -> {
-                    statusBadge.text       = "■ Stopped"
-                    statusBadge.foreground = JBColor.GRAY
+                    statusBadge.applyStyle("Stopped", JBColor.GRAY, PillLabel.NEUTRAL_BG, PillLabel.NEUTRAL_BORDER)
                     gotHeaderLabel.text    = "Output before stop:"
                     gotHeaderLabel.foreground = JBColor.GRAY
                     gotScroll.border       = BorderFactory.createCompoundBorder(
@@ -887,6 +1121,10 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 else -> r.got.trim()
             }
 
+            diffBtn.isVisible = (r.status == TestResult.Status.FAIL || r.status == TestResult.Status.TIMEOUT) &&
+                (expectedArea.text.isNotBlank() || r.expected.isNotBlank())
+            acceptOutputBtn.isVisible = r.status == TestResult.Status.FAIL && gotArea.text.isNotBlank()
+
             updateScrollPaneHeight(gotArea, gotScroll, minLines = 2, maxLines = 10)
             gotPanel.isVisible = r.status != TestResult.Status.STOPPED || gotArea.text.isNotBlank()
 
@@ -900,8 +1138,24 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 stderrPanel.isVisible = false
             }
 
+            if (r.status == TestResult.Status.FAIL || r.status == TestResult.Status.ERROR || r.status == TestResult.Status.TIMEOUT) {
+                setExpanded(true)
+            }
+
             this@CPTestToolWindowPanel.revalidate()
             this@CPTestToolWindowPanel.repaint()
+        }
+
+        private fun showSideBySideDiff(expected: String, actual: String) {
+            val factory = DiffContentFactory.getInstance()
+            val req = SimpleDiffRequest(
+                "Test #$index — Expected vs Actual Output",
+                factory.create(project, expected),
+                factory.create(project, actual),
+                "Expected Output",
+                "Actual Output",
+            )
+            DiffManager.getInstance().showDiff(project, req)
         }
 
         private fun onRunSingle() {
@@ -971,6 +1225,9 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     }
 
     companion object {
+        private const val CARD_EMPTY = "EMPTY"
+        private const val CARD_TESTS = "TESTS"
+
         private fun testCasesIoDir(project: Project): File? {
             val basePath = project.basePath ?: return null
             val testDirName = AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" }

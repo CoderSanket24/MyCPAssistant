@@ -275,6 +275,78 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
         assertTrue(link!!.isVisible)
     }
 
+    fun testEmptyStateCollapseToggleDiffAcceptAndCompileErrorBanner() {
+        // 1. Fresh panel with no open files starts on onboarding empty state
+        val panel = CPTestToolWindowPanel(project)
+        Disposer.register(testRootDisposable, panel)
+        assertTrue("Expected empty state initially", panel.isShowingEmptyState())
+        assertNotNull("Expected Create CP File button in empty state", findButton(panel, "Create CP File"))
+        assertNotNull("Expected Settings button in empty state", findButton(panel, "Settings"))
+
+        // 2. Loading a manual Java file switches out of empty state
+        val file = myFixture.addFileToProject(
+            "SampleDiff.java",
+            """
+            public class SampleDiff {
+                public static void main(String[] args) {
+                    System.out.println("actual");
+                }
+            }
+            """.trimIndent()
+        ).virtualFile
+        FileEditorManager.getInstance(project).openFile(file, true)
+        panel.loadFromFile(file, "SampleDiff")
+        assertFalse("Expected test cards view after loading solution file", panel.isShowingEmptyState())
+
+        // 3. Showing a FAIL result reveals Diff, Accept, and Re-run Failed buttons
+        val failResult = TestResult(
+            index = 1,
+            input = "",
+            expected = "expected",
+            got = "actual",
+            status = TestResult.Status.FAIL,
+            timeMs = 15L,
+        )
+        panel.showResults(listOf(failResult))
+        val diffBtn = findButton(panel, "Diff")
+        val acceptBtn = findButton(panel, "Accept")
+        val rerunFailedBtn = findButton(panel, "Failed")
+        assertNotNull("Expected Diff button", diffBtn)
+        assertTrue(diffBtn!!.isVisible)
+        assertNotNull("Expected Accept button", acceptBtn)
+        assertTrue(acceptBtn!!.isVisible)
+        assertNotNull("Expected Failed rerun button", rerunFailedBtn)
+        assertTrue(rerunFailedBtn!!.isVisible)
+
+        acceptBtn.doClick()
+        assertEquals("actual", findTextAreas(panel).filter { it.isEditable }[1].text)
+
+        // 4. Collapse/Expand All button collapses cards and FAIL auto-expands
+        val collapseAllBtn = findButtonByTooltip(panel, "Collapse all test cases")
+        assertNotNull("Expected Collapse All icon button", collapseAllBtn)
+        assertFalse(panel.areAllCardsCollapsed())
+        collapseAllBtn!!.doClick()
+        assertTrue(panel.areAllCardsCollapsed())
+
+        // Auto-expand when FAIL is reported again
+        panel.showResults(listOf(failResult))
+        assertFalse("FAIL card should auto-expand", panel.areAllCardsCollapsed())
+
+        // 5. Clicking Run All on broken Java displays single Compilation Error banner
+        val broken = myFixture.addFileToProject("BadSyntax.java", "public class BadSyntax { oops }").virtualFile
+        FileEditorManager.getInstance(project).openFile(broken, true)
+        panel.loadFromFile(broken, "BadSyntax")
+        findButton(panel, "Run All")!!.doClick()
+
+        waitUntil {
+            val stats = findLabel(panel, "Compile Error")
+            stats != null && stats.isVisible
+        }
+        val compileTitle = findLabel(panel, "Compilation Error")
+        assertNotNull(compileTitle)
+        assertTrue(compileTitle!!.parent.parent.isVisible)
+    }
+
     private fun waitUntil(timeoutMs: Long = 20_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate() && System.currentTimeMillis() < deadline) {
@@ -295,6 +367,16 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
         return null
     }
 
+    private fun findButtonByTooltip(root: Component, partialTooltip: String): JButton? {
+        if (root is JButton && root.toolTipText?.contains(partialTooltip) == true) return root
+        if (root is Container) {
+            for (child in root.components) {
+                findButtonByTooltip(child, partialTooltip)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun findLabel(root: Component, partialText: String): JBLabel? {
         if (root is JBLabel && root.text.contains(partialText)) return root
         if (root is Container) {
@@ -303,6 +385,17 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             }
         }
         return null
+    }
+
+    private fun findTextAreas(root: Component): List<javax.swing.JTextArea> {
+        val result = mutableListOf<javax.swing.JTextArea>()
+        if (root is javax.swing.JTextArea) result.add(root)
+        if (root is Container) {
+            for (child in root.components) {
+                result.addAll(findTextAreas(child))
+            }
+        }
+        return result
     }
 
     private fun findActionLink(root: Component, partialText: String): ActionLink? {
