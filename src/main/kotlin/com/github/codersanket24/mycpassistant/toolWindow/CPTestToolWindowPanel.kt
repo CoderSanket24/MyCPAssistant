@@ -2,9 +2,11 @@ package com.github.codersanket24.mycpassistant.toolWindow
 
 import com.github.codersanket24.mycpassistant.model.ProblemMetadata
 import com.github.codersanket24.mycpassistant.runner.CPTestRunner
+import com.github.codersanket24.mycpassistant.runner.CopyCodeFormatter
 import com.github.codersanket24.mycpassistant.runner.RunSummary
 import com.github.codersanket24.mycpassistant.runner.TestCaseInput
 import com.github.codersanket24.mycpassistant.runner.TestResult
+import com.github.codersanket24.mycpassistant.server.CompanionServerService
 import com.github.codersanket24.mycpassistant.settings.AppSettingsConfigurable
 import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.google.gson.Gson
@@ -19,7 +21,9 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
@@ -40,14 +44,17 @@ import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Component
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Insets
 import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.io.File
+import javax.swing.Timer
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
@@ -129,6 +136,30 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
     ) { toggleCollapseAll() }.apply {
         isVisible = false
     }
+
+    private val copyCodeButton = JButton(AllIcons.Actions.Copy).apply {
+        toolTipText = "Copy solution code to clipboard (Shift+Click: copy as public class Main)"
+        isFocusPainted = false
+        isFocusable = false
+        margin = Insets(1, 5, 1, 5)
+        isVisible = false
+        addActionListener { e ->
+            val shiftDown = (e.modifiers and ActionEvent.SHIFT_MASK) != 0
+            copyActiveSolutionCode(toggleMainMode = shiftDown)
+        }
+    }
+
+    private val serverStatusBadge = PillLabel("").apply {
+        font = font.deriveFont(Font.PLAIN, 10.5f)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                project.service<CompanionServerService>().restart()
+            }
+        })
+    }
+
+    private var copyFeedbackTimer: Timer? = null
 
     private val rerunFailedButton = compactIconButton(
         icon = AllIcons.Actions.Restart,
@@ -237,6 +268,7 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             val actionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
                 isOpaque = false
                 add(collapseAllButton)
+                add(copyCodeButton)
                 add(rerunFailedButton)
                 add(runAllButton)
             }
@@ -263,12 +295,12 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         showCenterCard(empty = true)
         add(centerDeck, BorderLayout.CENTER)
 
-        // Footer: "+ Add Test Case"
-        val footer = JPanel(FlowLayout(FlowLayout.CENTER, 0, 6)).apply {
+        // Footer: [Server Status] [Add Test Case] [Settings]
+        val footer = JPanel(BorderLayout(6, 0)).apply {
             background = UIUtil.getPanelBackground()
             border = BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border()),
-                JBUI.Borders.empty(4)
+                JBUI.Borders.empty(6, 8)
             )
             val addBtn = JButton("Add Test Case", AllIcons.General.Add).apply {
                 font = font.deriveFont(Font.PLAIN, 12f)
@@ -277,9 +309,35 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
                 isFocusPainted = false
                 addActionListener { addCard("", "") }
             }
-            add(addBtn)
+            val centerWrap = JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)).apply {
+                isOpaque = false
+                add(addBtn)
+            }
+            val settingsBtn = compactIconButton(
+                icon = AllIcons.General.Settings,
+                tooltip = "Open Custom CP Companion Settings",
+                size = Dimension(28, 26),
+            ) {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, AppSettingsConfigurable::class.java)
+            }.apply {
+                isContentAreaFilled = false
+            }
+
+            add(serverStatusBadge, BorderLayout.WEST)
+            add(centerWrap, BorderLayout.CENTER)
+            add(settingsBtn, BorderLayout.EAST)
         }
         add(footer, BorderLayout.SOUTH)
+
+        // Subscribe to listener status updates and initialize badge
+        val serverService = project.service<CompanionServerService>()
+        updateServerStatusBadge(serverService.getStatus())
+        project.messageBus.connect(this).subscribe(
+            CompanionServerService.SERVER_STATUS_TOPIC,
+            CompanionServerService.ServerStatusListener { status ->
+                updateServerStatusBadge(status)
+            }
+        )
 
         // 1. AncestorListener: loads/refreshes test cases automatically whenever panel is displayed
         addAncestorListener(object : AncestorListener {
@@ -314,6 +372,8 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         runGeneration++
         activeRunHandle?.cancel()
         activeRunHandle = null
+        copyFeedbackTimer?.stop()
+        copyFeedbackTimer = null
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -476,10 +536,72 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
         }
         cardsBox.add(Box.createVerticalGlue())
         collapseAllButton.isVisible = cards.isNotEmpty()
+        copyCodeButton.isVisible = cards.isNotEmpty()
         updateCollapseAllButtonVisual()
         showCenterCard(empty = cards.isEmpty())
         cardsBox.revalidate()
         cardsBox.repaint()
+    }
+
+    private fun copyActiveSolutionCode(toggleMainMode: Boolean) {
+        val file = resolveTargetSolutionFile() ?: return
+        val raw = ApplicationManager.getApplication().runReadAction<String?> {
+            FileDocumentManager.getInstance().getDocument(file)?.text
+                ?: try { VfsUtil.loadText(file) } catch (_: Exception) { null }
+        } ?: return
+
+        val asMain = if (toggleMainMode) !AppSettingsState.getInstance().copyAsMain else AppSettingsState.getInstance().copyAsMain
+        val formatted = CopyCodeFormatter.prepareForSubmission(raw, asMain, file.nameWithoutExtension)
+        CopyPasteManager.getInstance().setContents(StringSelection(formatted))
+
+        showTemporaryStatus(if (asMain) "Copied (Main)!" else "Copied!")
+    }
+
+    private fun showTemporaryStatus(message: String) {
+        if (activeRunHandle != null) return
+        runStatusLabel.text = message
+        runStatusLabel.isVisible = true
+        copyFeedbackTimer?.stop()
+        copyFeedbackTimer = Timer(2200) {
+            if (activeRunHandle == null && runStatusLabel.text == message) {
+                runStatusLabel.isVisible = false
+            }
+        }.apply {
+            isRepeats = false
+            start()
+        }
+    }
+
+    private fun updateServerStatusBadge(status: CompanionServerService.ServerStatus) {
+        when {
+            status.running -> {
+                serverStatusBadge.applyStyle(
+                    text = ":${status.port} Listening",
+                    foreground = passColor,
+                    background = PillLabel.PASS_BG,
+                    border = passBorder,
+                )
+                serverStatusBadge.toolTipText = "Competitive Companion listener active on port ${status.port} (click to restart)"
+            }
+            status.errorMessage != null -> {
+                serverStatusBadge.applyStyle(
+                    text = ":${status.port} Busy",
+                    foreground = errorColor,
+                    background = PillLabel.ERROR_BG,
+                    border = errorBorder,
+                )
+                serverStatusBadge.toolTipText = "Port ${status.port} conflict (${status.errorMessage}). Click to retry."
+            }
+            else -> {
+                serverStatusBadge.applyStyle(
+                    text = ":${status.port} Stopped",
+                    foreground = JBColor.GRAY,
+                    background = PillLabel.NEUTRAL_BG,
+                    border = PillLabel.NEUTRAL_BORDER,
+                )
+                serverStatusBadge.toolTipText = "Listener stopped on port ${status.port}. Click to start."
+            }
+        }
     }
 
     private fun toggleCollapseAll() {
@@ -721,6 +843,15 @@ class CPTestToolWindowPanel(private val project: Project) : JPanel(BorderLayout(
             }
             statsBadge.isVisible = true
             rerunFailedButton.isVisible = hasFailures
+
+            if (AppSettingsState.getInstance().autoCollapsePassed && totalCards > 1 && !summary.cancelled) {
+                cards.forEach { card ->
+                    if (card.lastStatus == TestResult.Status.PASS) {
+                        card.setExpanded(false)
+                    }
+                }
+                updateCollapseAllButtonVisual()
+            }
         }
 
         revalidate()

@@ -5,23 +5,33 @@ import com.github.codersanket24.mycpassistant.runner.CPTestRunner
 import com.github.codersanket24.mycpassistant.runner.RunSummary
 import com.github.codersanket24.mycpassistant.runner.TestCaseInput
 import com.github.codersanket24.mycpassistant.runner.TestResult
+import com.github.codersanket24.mycpassistant.server.CompanionServerService
+import com.github.codersanket24.mycpassistant.settings.AppSettingsConfigurable
 import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.github.codersanket24.mycpassistant.toolWindow.CPTestToolWindowPanel
 import com.google.gson.Gson
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBTextField
 import java.awt.Component
 import java.awt.Container
+import java.awt.datatransfer.DataFlavor
 import java.io.File
+import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
+import javax.swing.JSpinner
 
 class CPTestToolWindowPanelTest : BasePlatformTestCase() {
 
@@ -32,6 +42,8 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             FileEditorManager.getInstance(project).openFiles.forEach {
                 FileEditorManager.getInstance(project).closeFile(it)
             }
+            AppSettingsState.getInstance().loadState(AppSettingsState())
+            project.service<CompanionServerService>().dispose()
             createdTestDirs.forEach { it.deleteRecursively() }
             createdTestDirs.clear()
         } finally {
@@ -347,6 +359,113 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
         assertTrue(compileTitle!!.parent.parent.isVisible)
     }
 
+    fun testCopyCodeAsMainServerStatusAndAutoCollapsePassed() {
+        val port = ServerSocket(0).use { it.localPort }
+        val settings = AppSettingsState.getInstance()
+        settings.listenerPort = port
+        settings.copyAsMain = true
+        settings.autoCollapsePassed = true
+
+        val serverService = project.service<CompanionServerService>()
+        serverService.restart()
+
+        val statusRef = AtomicReference<CompanionServerService.ServerStatus?>(serverService.getStatus())
+        project.messageBus.connect(testRootDisposable).subscribe(
+            CompanionServerService.SERVER_STATUS_TOPIC,
+            CompanionServerService.ServerStatusListener { statusRef.set(it) }
+        )
+
+        val panel = CPTestToolWindowPanel(project)
+        Disposer.register(testRootDisposable, panel)
+        val badge = findLabel(panel, ":$port Listening")
+        assertNotNull("Expected live listener status pill in footer", badge)
+
+        // Open a solution with package + 2 test cases
+        val solFile = myFixture.addFileToProject(
+            "SubmitTest.java",
+            """
+            package practice.round1;
+            import java.util.*;
+            public class SubmitTest {
+                public static void main(String[] args) {}
+            }
+            """.trimIndent()
+        ).virtualFile
+        FileEditorManager.getInstance(project).openFile(solFile, true)
+        panel.loadFromFile(solFile, "SubmitTest")
+        findButton(panel, "Add Test Case")!!.doClick()
+
+        // Click Copy code button -> copies with package stripped & public class Main
+        val copyBtn = findButtonByTooltip(panel, "Copy solution code to clipboard")
+        assertNotNull("Expected Copy code button", copyBtn)
+        assertTrue(copyBtn!!.isVisible)
+        copyBtn.doClick()
+
+        val copiedText = CopyPasteManager.getInstance().contents?.getTransferData(DataFlavor.stringFlavor) as? String
+        assertNotNull(copiedText)
+        assertFalse("Package should be stripped when copyAsMain=true", copiedText!!.contains("package practice"))
+        assertTrue("Class should be renamed to Main", copiedText.contains("public class Main {"))
+
+        // Auto-collapse passing card when multiple cards finish and Test #2 fails
+        panel.showResults(
+            listOf(
+                TestResult(1, "1", "1", "1", TestResult.Status.PASS, 10L),
+                TestResult(2, "2", "2", "3", TestResult.Status.FAIL, 12L),
+            )
+        )
+        assertFalse("Should not collapse all because card 2 failed", panel.areAllCardsCollapsed())
+
+        // Server dispose stops listener and updates status
+        serverService.dispose()
+        waitUntil { statusRef.get()?.running == false }
+        assertNotNull(findLabel(panel, ":$port Stopped"))
+    }
+
+    fun testSettingsConfigurableResetApplyAndValidation() {
+        val configurable = AppSettingsConfigurable()
+        try {
+            val component = configurable.createComponent()
+            assertFalse(configurable.isModified)
+
+            val checkboxes = findComponents<JBCheckBox>(component)
+            assertEquals(3, checkboxes.size)
+            checkboxes.forEach { it.isSelected = true }
+            assertTrue(configurable.isModified)
+
+            // Reject invalid float tolerance
+            val tolField = findComponents<JBTextField>(component).first { it.emptyText.text.contains("1e-6") }
+            tolField.text = "not-a-number"
+            var threw = false
+            try {
+                configurable.apply()
+            } catch (_: ConfigurationException) {
+                threw = true
+            }
+            assertTrue("Expected ConfigurationException on invalid float tolerance", threw)
+
+            // Valid values save cleanly
+            tolField.text = "1e-6"
+            val spinners = findComponents<JSpinner>(component)
+            spinners[1].value = 2500
+            configurable.apply()
+
+            val state = AppSettingsState.getInstance()
+            assertEquals(2500, state.defaultTimeoutMs)
+            assertEquals(1e-6, state.parsedFloatTolerance()!!, 1e-12)
+            assertTrue(state.strictWhitespace)
+            assertTrue(state.autoCollapsePassed)
+            assertTrue(state.copyAsMain)
+
+            // Reset to Default template button restores DEFAULT_TEMPLATE
+            val templateArea = findTextAreas(component).first()
+            templateArea.text = "// custom"
+            findButton(component, "Reset to Default")!!.doClick()
+            assertEquals(AppSettingsState.DEFAULT_TEMPLATE, templateArea.text)
+        } finally {
+            configurable.disposeUIResources()
+        }
+    }
+
     private fun waitUntil(timeoutMs: Long = 20_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate() && System.currentTimeMillis() < deadline) {
@@ -387,16 +506,21 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
         return null
     }
 
-    private fun findTextAreas(root: Component): List<javax.swing.JTextArea> {
-        val result = mutableListOf<javax.swing.JTextArea>()
-        if (root is javax.swing.JTextArea) result.add(root)
-        if (root is Container) {
-            for (child in root.components) {
-                result.addAll(findTextAreas(child))
+    private inline fun <reified T : Component> findComponents(root: Component): List<T> {
+        val result = mutableListOf<T>()
+        val queue = ArrayDeque<Component>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current is T) result.add(current)
+            if (current is Container) {
+                current.components.forEach { queue.add(it) }
             }
         }
         return result
     }
+
+    private fun findTextAreas(root: Component): List<javax.swing.JTextArea> = findComponents(root)
 
     private fun findActionLink(root: Component, partialText: String): ActionLink? {
         if (root is ActionLink && root.text.contains(partialText)) return root

@@ -50,6 +50,12 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
     /** Optional floating-point tolerance (e.g. "1e-6"). Blank disables numeric tolerance matching. */
     var floatTolerance: String = ""
 
+    /** When true, the Copy button strips `package ...;` and renames the public class to `Main`. */
+    var copyAsMain: Boolean = false
+
+    /** When true, passing cards auto-collapse after a batch run with multiple test cases. */
+    var autoCollapsePassed: Boolean = false
+
     /**
      * Multi-line code template written to the generated solution file.
      *
@@ -75,6 +81,8 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
         defaultTimeoutMs   = state.defaultTimeoutMs.takeIf { it > 0 } ?: 5000
         strictWhitespace   = state.strictWhitespace
         floatTolerance     = state.floatTolerance
+        copyAsMain         = state.copyAsMain
+        autoCollapsePassed = state.autoCollapsePassed
         codeTemplate       = state.codeTemplate
     }
 
@@ -93,7 +101,7 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
         fun getInstance(): AppSettingsState =
             ApplicationManager.getApplication().getService(AppSettingsState::class.java)
 
-        private val DEFAULT_TEMPLATE = """
+        val DEFAULT_TEMPLATE = """
             import java.util.Scanner;
 
             /**

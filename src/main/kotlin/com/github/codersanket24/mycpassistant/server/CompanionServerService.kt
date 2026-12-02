@@ -6,9 +6,13 @@ import com.github.codersanket24.mycpassistant.settings.AppSettingsState
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.util.messages.Topic
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
@@ -31,13 +35,29 @@ class CompanionServerService(private val project: Project) : Disposable {
     private val log  = thisLogger()
     private val gson = Gson()
 
+    /** Snapshot of the HTTP listener state. */
+    data class ServerStatus(
+        val running: Boolean,
+        val port: Int,
+        val errorMessage: String? = null,
+    )
+
+    fun interface ServerStatusListener {
+        fun onStatusChanged(status: ServerStatus)
+    }
+
     @Volatile
     private var server: HttpServer? = null
 
     @Volatile
     private var executor: ExecutorService? = null
 
+    @Volatile
+    private var currentStatus: ServerStatus = ServerStatus(false, AppSettingsState.getInstance().listenerPort)
+
     // ── Public API ─────────────────────────────────────────────────────────
+
+    fun getStatus(): ServerStatus = currentStatus
 
     /** Starts the HTTP server. Idempotent – calling twice has no effect. */
     @Synchronized
@@ -57,8 +77,10 @@ class CompanionServerService(private val project: Project) : Disposable {
 
             httpServer.start()
             server = httpServer
+            updateStatus(ServerStatus(running = true, port = port, errorMessage = null))
             log.info("MyCPAssistant: HTTP server started on port $port")
         } catch (ex: IOException) {
+            updateStatus(ServerStatus(running = false, port = port, errorMessage = ex.message ?: "Bind failed"))
             log.warn("MyCPAssistant: Could not start HTTP server on port $port – ${ex.message}")
         }
     }
@@ -78,7 +100,40 @@ class CompanionServerService(private val project: Project) : Disposable {
         server = null
         executor?.shutdownNow()
         executor = null
+        val port = currentStatus.port
+        updateStatus(ServerStatus(running = false, port = port, errorMessage = null))
         log.info("MyCPAssistant: HTTP server stopped.")
+    }
+
+    private fun updateStatus(status: ServerStatus) {
+        currentStatus = status
+        if (project.isDisposed) return
+        val app = ApplicationManager.getApplication()
+        if (app != null && !app.isDispatchThread) {
+            app.invokeLater {
+                if (!project.isDisposed) {
+                    project.messageBus.syncPublisher(SERVER_STATUS_TOPIC).onStatusChanged(status)
+                }
+            }
+        } else {
+            project.messageBus.syncPublisher(SERVER_STATUS_TOPIC).onStatusChanged(status)
+        }
+    }
+
+    companion object {
+        val SERVER_STATUS_TOPIC: Topic<ServerStatusListener> = Topic.create(
+            "MyCPAssistant.CompanionServerStatus",
+            ServerStatusListener::class.java,
+        )
+
+        /** Restarts the listener service across all currently open projects. */
+        fun restartAllOpenProjects() {
+            for (proj in ProjectManager.getInstance().openProjects) {
+                if (!proj.isDisposed) {
+                    proj.service<CompanionServerService>().restart()
+                }
+            }
+        }
     }
 
     // ── Request handler ────────────────────────────────────────────────────
