@@ -97,7 +97,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             """.trimIndent()
         )
         val sourceFile = psiFile.virtualFile
-        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, sourceFile), true)
+        OpenFileDescriptor(project, sourceFile).navigate(true)
 
         assertTrue(CPTestToolWindowPanel.isSolutionFile(project, sourceFile))
 
@@ -307,7 +307,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             }
             """.trimIndent()
         ).virtualFile
-        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, file), true)
+        OpenFileDescriptor(project, file).navigate(true)
         panel.loadFromFile(file, "SampleDiff")
         assertFalse("Expected test cards view after loading solution file", panel.isShowingEmptyState())
 
@@ -347,7 +347,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
 
         // 5. Clicking Run All on broken Java displays single Compilation Error banner
         val broken = myFixture.addFileToProject("BadSyntax.java", "public class BadSyntax { oops }").virtualFile
-        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, broken), true)
+        OpenFileDescriptor(project, broken).navigate(true)
         panel.loadFromFile(broken, "BadSyntax")
         findButton(panel, "Run All")!!.doClick()
 
@@ -392,7 +392,7 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
             }
             """.trimIndent()
         ).virtualFile
-        FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, solFile), true)
+        OpenFileDescriptor(project, solFile).navigate(true)
         panel.loadFromFile(solFile, "SubmitTest")
         findButton(panel, "Add Test Case")!!.doClick()
 

@@ -44,7 +44,7 @@ Search for **"MyCPAssistant"** in:
 `Settings` &rarr; `Plugins` &rarr; `Marketplace` &rarr; Install
 
 ### From Disk (ZIP)
-1. Download `MyCPAssistant-1.1.1.zip` from [Releases](https://github.com/CoderSanket24/MyCPAssistant/releases).
+1. Download `MyCPAssistant-1.1.2.zip` from [Releases](https://github.com/CoderSanket24/MyCPAssistant/releases).
 2. In IntelliJ IDEA: `Settings` &rarr; `Plugins` &rarr; `⚙️` &rarr; `Install Plugin from Disk...`
 3. Select the `.zip` file and restart IntelliJ.
 

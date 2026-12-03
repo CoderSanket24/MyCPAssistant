@@ -39,6 +39,10 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>1.1.2</h3>
+        <ul>
+            <li>Replaced <code>FileEditorManager.openEditor(...)</code> (deprecated in IntelliJ IDEA 2026.3) with <code>OpenFileDescriptor.navigate(true)</code> for zero-warning compatibility on IntelliJ IDEA 2026.3+.</li>
+        </ul>
         <h3>1.1.1</h3>
         <ul>
             <li>Replaced deprecated <code>DynamicBundle(String)</code> constructor and <code>FileEditorManager.openFile(VirtualFile, boolean)</code> calls for clean IntelliJ IDEA 2026.3+ compatibility.</li>

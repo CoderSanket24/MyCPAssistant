@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-03
+### Fixed
+- Replaced `FileEditorManager.openEditor(OpenFileDescriptor, boolean)` (deprecated in IntelliJ IDEA 2026.3) with `OpenFileDescriptor(project, file).navigate(true)` for zero-warning compatibility on IntelliJ IDEA 2026.3+.
+
 ## [1.1.1] - 2026-12-02
 ### Fixed
 - Replaced the deprecated `DynamicBundle(String)` constructor call in `MyBundle` with `DynamicBundle(Class<?>, String)` for clean IntelliJ IDEA 2026.3+ compatibility.
