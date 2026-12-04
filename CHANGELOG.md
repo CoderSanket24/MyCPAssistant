@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-04
+### Changed
+- Changed default solution output directory from `src` to `.` (project root), with overlapping source-root guards and project-root folder-picker normalization.
+
+### Fixed
+- Made the **CP Tests** sidebar responsive across narrow and wide tool window widths (auto-wrapping header actions, metadata/status badges, card headers, and footer controls without clipping or slow-resize lag).
+- Standardized rounded button borders and symmetrical icon-to-border padding across toolbar, card, and footer buttons (`Collapse All`, `Copy`, `Run Test`, `Settings`, `Run All`, `Add Test Case`), and prevented unnecessary vertical scrollbars on short text areas.
+- Fixed deleting the first / last remaining test case (`✕` on **Test #1** now removes the card and deletes its disk files cleanly, showing a **No test cases** prompt until a new test is added).
+
 ## [1.1.2] - 2026-12-03
 ### Fixed
 - Replaced `FileEditorManager.openEditor(OpenFileDescriptor, boolean)` (deprecated in IntelliJ IDEA 2026.3) with `OpenFileDescriptor(project, file).navigate(true)` for zero-warning compatibility on IntelliJ IDEA 2026.3+.

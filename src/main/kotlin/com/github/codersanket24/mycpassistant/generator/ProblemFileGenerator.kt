@@ -14,6 +14,7 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootModificationUtil
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import java.io.File
@@ -44,21 +45,22 @@ object ProblemFileGenerator {
         val projectDir = project.basePath
             ?: return log.warn("Project base path is null; cannot generate files.")
 
-        val outDir = File(projectDir, settings.outputDirectory)
+        val relOutDir = settings.outputDirectory.trim().ifBlank { "." }
+        val outDir = File(projectDir, relOutDir).canonicalFile
         val testDirName = settings.testCasesDirectory.ifBlank { ".cptests" }
-        val testDir = File(projectDir, testDirName)
+        val testDir = File(projectDir, testDirName).canonicalFile
 
         WriteCommandAction.runWriteCommandAction(project) {
             try {
                 // 1. Ensure solution output directory exists
-                val outVDir = VfsUtil.createDirectoryIfMissing(outDir.absolutePath)
+                val outVDir = VfsUtil.createDirectoryIfMissing(FileUtil.toSystemIndependentName(outDir.absolutePath))
                     ?: error("Could not create output directory: ${outDir.absolutePath}")
 
                 // 1b. Register solution directory as source root so IntelliJ compiles it
                 ensureSourceRoot(project, outVDir)
 
                 // 1c. Ensure dedicated test cases directory exists (single folder for all problems)
-                val testVDir = VfsUtil.createDirectoryIfMissing(testDir.absolutePath) ?: outVDir
+                val testVDir = VfsUtil.createDirectoryIfMissing(FileUtil.toSystemIndependentName(testDir.absolutePath)) ?: outVDir
 
                 // 2. Write solution source file
                 val sourceContent = expandTemplate(settings.codeTemplate, safeName, problem)
@@ -169,16 +171,25 @@ object ProblemFileGenerator {
     }
 
     /**
-     * Registers [dir] as a source root in the first available module.
+     * Registers [dir] as a source root in the first available module unless it is
+     * already inside or overlapping an existing source root (e.g. `.` with `src/`).
      */
     private fun ensureSourceRoot(project: Project, dir: VirtualFile) {
         val module = ModuleManager.getInstance(project).modules.firstOrNull() ?: return
+        val dirUrl = dir.url.trimEnd('/')
         ModuleRootModificationUtil.updateModel(module) { model ->
             val entry = model.contentEntries.firstOrNull { e ->
-                dir.url.startsWith(e.url)
+                val eUrl = e.url.trimEnd('/')
+                dirUrl == eUrl || dirUrl.startsWith("$eUrl/")
             } ?: model.addContentEntry(dir)
 
-            if (entry.sourceFolders.none { it.url == dir.url }) {
+            val overlapsExistingSource = entry.sourceFolders.any { sf ->
+                val sfUrl = sf.url.trimEnd('/')
+                sfUrl == dirUrl ||
+                    dirUrl.startsWith("$sfUrl/") ||
+                    sfUrl.startsWith("$dirUrl/")
+            }
+            if (!overlapsExistingSource) {
                 entry.addSourceFolder(dir.url, /* isTestSource = */ false)
                 log.info("ProblemFileGenerator: registered '${dir.path}' as source root")
             }

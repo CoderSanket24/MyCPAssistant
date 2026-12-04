@@ -11,7 +11,7 @@ Inspired by CPH (VS Code) and KHelper, **MyCPAssistant** integrates with the [Co
 - **⚡ One-Click Problem Parsing**: Parse problems directly from Codeforces, AtCoder, LeetCode, CodeChef, CSES, HackerRank, and 60+ online judges.
 - **🖥️ CPH-Style Interactive Test Runner**: Dedicated right-sidebar tool window with auto-expanding test cards, live execution timers, and clear status badges (`PASS`, `FAIL`, `ERROR`, `TLE`).
 - **🔄 Live In-Memory Compilation**: Runs your tests directly from the editor buffer &mdash; no need to save (`Ctrl+S`) before running!
-- **📂 Zero-Clutter File Organization**: Solutions stay cleanly in `src/`, while sample inputs/outputs are isolated in `.cptests/`.
+- **📂 Zero-Clutter File Organization**: Solutions are generated in your working directory (`.` by default), while all sample inputs/outputs are isolated in `.cptests/`.
 - **🔍 Active Tab Auto-Sync**: The test runner automatically switches and displays test cases whenever you select or open a problem file in the editor.
 - **✏️ Custom Test Cases**: Add and edit custom test cases with automatic disk synchronization.
 - **🛠️ Fully Customizable**: Custom code templates (with placeholders `${PROBLEM_NAME}`, `${DATE}`, `${URL}`, etc.), output directories, and ports configurable in **Settings &rarr; Tools &rarr; Custom CP Companion**.
@@ -44,7 +44,7 @@ Search for **"MyCPAssistant"** in:
 `Settings` &rarr; `Plugins` &rarr; `Marketplace` &rarr; Install
 
 ### From Disk (ZIP)
-1. Download `MyCPAssistant-1.1.2.zip` from [Releases](https://github.com/CoderSanket24/MyCPAssistant/releases).
+1. Download `MyCPAssistant-1.1.3.zip` from [Releases](https://github.com/CoderSanket24/MyCPAssistant/releases).
 2. In IntelliJ IDEA: `Settings` &rarr; `Plugins` &rarr; `⚙️` &rarr; `Install Plugin from Disk...`
 3. Select the `.zip` file and restart IntelliJ.
 

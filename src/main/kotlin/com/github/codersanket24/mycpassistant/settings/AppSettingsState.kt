@@ -24,7 +24,7 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
     // ── Configurable fields ────────────────────────────────────────────────
 
     /** Relative path inside the project where solution source files are created. */
-    var outputDirectory: String = "src"
+    var outputDirectory: String = "."
 
     /**
      * Relative path inside the project where all test cases are stored.
@@ -74,7 +74,7 @@ class AppSettingsState : PersistentStateComponent<AppSettingsState> {
     override fun getState(): AppSettingsState = this
 
     override fun loadState(state: AppSettingsState) {
-        outputDirectory    = state.outputDirectory
+        outputDirectory    = state.outputDirectory.ifBlank { "." }
         testCasesDirectory = state.testCasesDirectory.ifBlank { ".cptests" }
         listenerPort       = state.listenerPort
         fileExtension      = state.fileExtension

@@ -14,6 +14,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -73,13 +74,15 @@ class AppSettingsConfigurable : Configurable {
 
         val resetTemplateBtn = JButton("Reset to Default", AllIcons.Actions.Rollback).apply {
             toolTipText = "Restore the default Java competitive programming template"
+            isFocusPainted = false
+            margin = JBUI.insets(4, 10)
             addActionListener { templateArea.text = AppSettingsState.DEFAULT_TEMPLATE }
         }
 
-        val templateHeader = JPanel(BorderLayout()).apply {
+        val templateHeader = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             val lbl = JBLabel("Code template (placeholders: \${PROBLEM_NAME}, \${DATE}, \${GROUP}, \${URL}, \${TIME_LIMIT}, \${MEMORY_LIMIT}):")
-            add(lbl, BorderLayout.WEST)
+            add(lbl, BorderLayout.CENTER)
             add(resetTemplateBtn, BorderLayout.EAST)
         }
 
@@ -137,7 +140,7 @@ class AppSettingsConfigurable : Configurable {
         val oldPort = s.listenerPort
         val newPort = portSpinner.value as Int
 
-        s.outputDirectory    = outputDirField.text.trim().ifBlank { "src" }
+        s.outputDirectory    = outputDirField.text.trim().ifBlank { "." }
         s.testCasesDirectory = testCasesDirField.text.trim().ifBlank { ".cptests" }
         s.listenerPort       = newPort
         s.fileExtension      = selectedExtension().ifBlank { ".java" }.let { if (it.startsWith(".")) it else ".$it" }
@@ -177,7 +180,7 @@ class AppSettingsConfigurable : Configurable {
     private fun configureRelativeFolderBrowser(field: TextFieldWithBrowseButton, title: String) {
         val descriptor = FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle(title)
         field.addBrowseFolderListener(TextBrowseFolderListener(descriptor))
-        field.textField.toolTipText = "Path relative to the project root (e.g. src or .cptests)"
+        field.textField.toolTipText = "Path relative to the project root (e.g. . or src or .cptests)"
         // Normalize chosen path to project-relative when user selects inside an open project
         val originalDoc = field.textField.document
         originalDoc.addDocumentListener(object : javax.swing.event.DocumentListener {
@@ -190,8 +193,8 @@ class AppSettingsConfigurable : Configurable {
                     val base = Paths.get(basePath).normalize()
                     val selected = Paths.get(raw).normalize()
                     if (selected.isAbsolute && selected.startsWith(base)) {
-                        val rel = base.relativize(selected).toString().replace('\\', '/')
-                        if (rel.isNotBlank() && rel != raw) {
+                        val rel = base.relativize(selected).toString().replace('\\', '/').ifBlank { "." }
+                        if (rel != raw) {
                             updating = true
                             javax.swing.SwingUtilities.invokeLater {
                                 field.text = rel

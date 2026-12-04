@@ -67,7 +67,7 @@ class MyPluginTest {
     @Test
     fun testDefaultSettings() {
         val state = AppSettingsState()
-        assertEquals("src", state.outputDirectory)
+        assertEquals(".", state.outputDirectory)
         assertEquals(".cptests", state.testCasesDirectory)
         assertEquals(27121, state.listenerPort)
         assertEquals(".java", state.fileExtension)

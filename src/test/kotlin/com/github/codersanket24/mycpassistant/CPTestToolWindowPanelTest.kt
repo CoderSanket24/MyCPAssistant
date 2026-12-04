@@ -1,6 +1,9 @@
 package com.github.codersanket24.mycpassistant
 
+import com.github.codersanket24.mycpassistant.generator.ProblemFileGenerator
+import com.github.codersanket24.mycpassistant.model.ProblemData
 import com.github.codersanket24.mycpassistant.model.ProblemMetadata
+import com.github.codersanket24.mycpassistant.model.TestCase
 import com.github.codersanket24.mycpassistant.runner.CPTestRunner
 import com.github.codersanket24.mycpassistant.runner.RunSummary
 import com.github.codersanket24.mycpassistant.runner.TestCaseInput
@@ -24,15 +27,21 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
+import com.intellij.util.ui.JBUI
 import java.awt.Component
 import java.awt.Container
+import java.awt.Point
+import java.awt.Rectangle
 import java.awt.datatransfer.DataFlavor
 import java.io.File
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
 import javax.swing.JSpinner
+import javax.swing.SwingUtilities
+import kotlin.math.abs
 
 class CPTestToolWindowPanelTest : BasePlatformTestCase() {
 
@@ -465,6 +474,205 @@ class CPTestToolWindowPanelTest : BasePlatformTestCase() {
         } finally {
             configurable.disposeUIResources()
         }
+    }
+
+    fun testResponsiveLayoutAndCompactIconButtons() {
+        val port = ServerSocket(0).use { it.localPort }
+        AppSettingsState.getInstance().listenerPort = port
+        project.service<CompanionServerService>().restart()
+
+        val file = myFixture.addFileToProject(
+            "TwoSets.java",
+            """
+            public class TwoSets {
+                public static void main(String[] args) {
+                    System.out.println("NO");
+                }
+            }
+            """.trimIndent()
+        ).virtualFile
+        val testDirIo = File(project.basePath!!, AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" })
+            .apply { mkdirs() }
+        createdTestDirs.add(testDirIo)
+        File(testDirIo, "TwoSets.meta.json").writeText(
+            Gson().toJson(ProblemMetadata("Two Sets", "CSES", "https://cses.fi/problemset/task/1092", 1000L, 512))
+        )
+        File(testDirIo, "TwoSets_input1.txt").writeText("7\n")
+        File(testDirIo, "TwoSets_output1.txt").writeText("YES\n4\n1 2 4 7\n3\n3 5 6\n")
+        VfsUtil.markDirtyAndRefresh(false, true, true, testDirIo)
+
+        val panel = CPTestToolWindowPanel(project)
+        Disposer.register(testRootDisposable, panel)
+        panel.loadFromFile(file, "TwoSets")
+        panel.showResults(listOf(TestResult(1, "7\n", "YES\n4\n1 2 4 7\n3\n3 5 6\n", "NO\n", TestResult.Status.FAIL, 14L)))
+
+        // 1. Icon-only buttons are compact squares with balanced border spacing (not Darcula 72px wide)
+        val collapseAllBtn = findButtonByTooltip(panel, "Collapse all test cases")!!
+        val copyCodeBtn = findButtonByTooltip(panel, "Copy solution code to clipboard")!!
+        val settingsBtn = findComponents<JButton>(panel)
+            .first { it.text.isEmpty() && it.toolTipText?.contains("Open Custom CP Companion Settings") == true }
+        val runOneBtn = findButtonByTooltip(panel, "Run only this test case")!!
+        val deleteBtn = findButtonByTooltip(panel, "Delete this test case")!!
+
+        listOf(collapseAllBtn, copyCodeBtn, settingsBtn, runOneBtn, deleteBtn).forEach { btn ->
+            val pref = btn.preferredSize
+            assertTrue("Expected compact square icon button (${btn.toolTipText}), got $pref", pref.width in JBUI.scale(24)..JBUI.scale(32))
+            assertEquals("Expected square icon button (${btn.toolTipText})", pref.width, pref.height)
+        }
+
+        val addBtn = findButton(panel, "Add Test Case")!!
+        val runAllBtn = findButton(panel, "Run All")!!
+        val rerunFailedBtn = findButton(panel, "Failed")!!
+        val statusBadge = findLabel(panel, ":$port Listening")!!
+        val cardTitleLabel = findLabel(panel, "Test #1")!!
+        val cardStatusBadge = findLabel(panel, "Failed")!!
+
+        // 2. Wide sidebar (~480px): footer controls sit centered on a single row without stretching pill height
+        resizeAndLayout(panel, 480, 700)
+        assertEquals("Test #1 title must not truncate at 480px", cardTitleLabel.preferredSize.width, cardTitleLabel.width)
+        assertEquals("Test #1 status badge must not truncate at 480px", cardStatusBadge.preferredSize.width, cardStatusBadge.width)
+        assertEquals(addBtn.preferredSize.width, addBtn.width)
+        assertEquals(settingsBtn.preferredSize.width, settingsBtn.width)
+        assertTrue("Expected compact status pill, got height=${statusBadge.height}", statusBadge.height <= statusBadge.preferredSize.height + 2)
+        val wideBadgeCenterY = boundsIn(panel, statusBadge).let { it.y + it.height / 2 }
+        val wideAddCenterY = boundsIn(panel, addBtn).let { it.y + it.height / 2 }
+        assertTrue("Expected single-row vertically centered footer at 480px", abs(wideBadgeCenterY - wideAddCenterY) <= 4)
+        assertEquals(
+            "Expected Run All and Collapse All on the same header row without wrapping/clipping at 480px",
+            boundsIn(panel, collapseAllBtn).let { it.y + it.height / 2 },
+            boundsIn(panel, runAllBtn).let { it.y + it.height / 2 },
+        )
+        assertEquals("Run All button must keep full unclipped height", runAllBtn.preferredSize.height, runAllBtn.height)
+        assertEquals("Run All parent must have enough height with zero vertical clipping", runAllBtn.parent.preferredSize.height, runAllBtn.parent.height)
+
+        // Short 1-line Input and 5-line Expected (< maxLines=8) should not display spurious vertical scrollbars
+        val inputScroll = findComponents<JBScrollPane>(panel)
+            .firstOrNull { (it.viewport.view as? javax.swing.JTextArea)?.text == "7\n" }
+        val expectedScroll = findComponents<JBScrollPane>(panel)
+            .firstOrNull { (it.viewport.view as? javax.swing.JTextArea)?.text?.startsWith("YES\n4\n") == true }
+        assertNotNull("Expected 1-line Input scroll pane", inputScroll)
+        assertNotNull("Expected 5-line Expected scroll pane", expectedScroll)
+        assertFalse("1-line Input area should not show unnecessary vertical scrollbar", inputScroll!!.verticalScrollBar.isVisible)
+        assertFalse("5-line Expected area should not show unnecessary vertical scrollbar", expectedScroll!!.verticalScrollBar.isVisible)
+
+        val acceptBtn = findButton(panel, "Accept")!!
+        val diffBtn = findButton(panel, "Diff")!!
+
+        // 3. Narrow sidebar (~240px & ~210px): wraps cleanly with zero clipping or off-screen overflow
+        for (narrowW in listOf(240, 210)) {
+            resizeAndLayout(panel, narrowW, 720)
+            assertEquals("Test #1 title must stay readable at width=$narrowW", cardTitleLabel.preferredSize.width, cardTitleLabel.width)
+            assertEquals("Test #1 status badge must stay readable at width=$narrowW", cardStatusBadge.preferredSize.width, cardStatusBadge.width)
+            listOf(collapseAllBtn, copyCodeBtn, rerunFailedBtn, runAllBtn, runOneBtn, deleteBtn, acceptBtn, diffBtn, addBtn, settingsBtn).forEach { btn ->
+                assertTrue("Expected visible button ${btn.text.ifEmpty { btn.toolTipText }}", btn.isVisible)
+                val b = boundsIn(panel, btn)
+                assertTrue("Button left edge clipped at width=$narrowW: $b", b.x >= 0)
+                assertTrue("Button right edge clipped at width=$narrowW: $b", b.x + b.width <= narrowW)
+                assertTrue("Button height clipped vertically at width=$narrowW: $b vs ${btn.preferredSize}", btn.height >= btn.preferredSize.height && btn.y + btn.height <= btn.parent.height)
+                assertTrue("Button width crushed at width=$narrowW: $b vs ${btn.preferredSize}", b.width >= minOf(btn.preferredSize.width, narrowW - 20))
+            }
+            val addBounds = boundsIn(panel, addBtn)
+            val badgeBounds = boundsIn(panel, statusBadge)
+            assertTrue("Footer status badge should wrap below Add Test Case at width=$narrowW ($badgeBounds vs $addBounds)", badgeBounds.y >= addBounds.y + addBounds.height)
+            assertTrue("Status badge clipped horizontally at width=$narrowW: $badgeBounds", badgeBounds.x >= 0 && badgeBounds.x + badgeBounds.width <= narrowW)
+        }
+
+        // 4. Slow incremental collapse down to 160px followed by slow incremental expand back to 380px
+        for (w in 360 downTo 160 step 20) {
+            resizeAndLayout(panel, w, 720)
+        }
+        for (w in 175..380 step 15) {
+            resizeAndLayout(panel, w, 720)
+        }
+        assertEquals(
+            "Header action buttons must unwrap cleanly onto a single row after slow expand to 380px",
+            boundsIn(panel, collapseAllBtn).let { it.y + it.height / 2 },
+            boundsIn(panel, runAllBtn).let { it.y + it.height / 2 },
+        )
+        assertEquals("Test #1 title must stay full-width after slow expand", cardTitleLabel.preferredSize.width, cardTitleLabel.width)
+        assertEquals("Test #1 status badge must stay full-width after slow expand", cardStatusBadge.preferredSize.width, cardStatusBadge.width)
+    }
+
+    fun testDeleteFirstAndLastTestCaseAndDefaultRootOutputDirectory() {
+        val basePath = project.basePath ?: error("Expected project.basePath")
+        val testDirName = AppSettingsState.getInstance().testCasesDirectory.ifBlank { ".cptests" }
+        val testDirIo = File(basePath, testDirName).apply { deleteRecursively() }
+        createdTestDirs.add(testDirIo)
+
+        // 1. Default outputDirectory = "." generates solution at project root (not inside src/)
+        assertEquals(".", AppSettingsState.getInstance().outputDirectory)
+        val problem = ProblemData(
+            name = "A. Alpha",
+            group = "Manual",
+            url = "",
+            timeLimit = 1000L,
+            memoryLimit = 256,
+            tests = listOf(
+                TestCase("11\n", "22\n"),
+                TestCase("33\n", "44\n"),
+            ),
+        )
+        try {
+            ProblemFileGenerator.generate(project, problem)
+            waitUntil { File(basePath, "Alpha.java").exists() && File(testDirIo, "Alpha_input2.txt").exists() }
+            assertFalse("Should not create src/ directory when default outputDirectory is '.'", File(basePath, "src/Alpha.java").exists())
+
+            val sourceFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(File(basePath, "Alpha.java"))!!
+            val panel = CPTestToolWindowPanel(project)
+            Disposer.register(testRootDisposable, panel)
+            panel.loadFromFile(sourceFile, "Alpha")
+
+            // 2. Delete Test #1 when 2 cards exist -> old Test #2 becomes Test #1 cleanly
+            val deleteFirstBtn = findComponents<JButton>(panel)
+                .first { it.toolTipText?.contains("Delete this test case") == true }
+            deleteFirstBtn.doClick()
+            assertNotNull(findLabel(panel, "Test #1"))
+            assertNull("Expected only Test #1 after deleting first card out of 2", findLabel(panel, "Test #2"))
+            assertEquals("33\n", findTextAreas(panel).filter { it.isEditable }[0].text)
+            assertNull("Expected Alpha_input2.txt to be deleted from .cptests", File(testDirIo, "Alpha_input2.txt").takeIf { it.exists() })
+
+            // 3. Delete the remaining Test #1 -> card is actually removed and _input1/_output1 deleted
+            val deleteRemainingBtn = findComponents<JButton>(panel)
+                .first { it.toolTipText?.contains("Delete this test case") == true }
+            deleteRemainingBtn.doClick()
+            assertNull("Expected Test #1 to be removed after deleting last card", findLabel(panel, "Test #1"))
+            assertNotNull("Expected No test cases placeholder", findLabel(panel, "No test cases"))
+            assertFalse("File context should remain active (not onboarding empty state)", panel.isShowingEmptyState())
+            assertFalse("Expected Alpha_input1.txt to be deleted", File(testDirIo, "Alpha_input1.txt").exists())
+            assertFalse("Expected Alpha_output1.txt to be deleted", File(testDirIo, "Alpha_output1.txt").exists())
+
+            // 4. Adding a test case afterward recreates Test #1 cleanly
+            findButton(panel, "Add Test Case")!!.doClick()
+            assertNotNull("Expected Test #1 after Add Test Case", findLabel(panel, "Test #1"))
+            assertTrue("Expected Alpha_input1.txt recreated on disk", File(testDirIo, "Alpha_input1.txt").exists())
+        } finally {
+            ApplicationManager.getApplication().runWriteAction {
+                LocalFileSystem.getInstance().findFileByIoFile(File(basePath, "Alpha.java"))?.delete(this)
+            }
+            File(basePath, "Alpha.java").delete()
+        }
+    }
+
+    private fun resizeAndLayout(panel: CPTestToolWindowPanel, width: Int, height: Int) {
+        panel.setSize(width, height)
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        repeat(3) {
+            layoutTree(panel)
+        }
+    }
+
+    private fun layoutTree(component: Component) {
+        if (component is Container) {
+            component.doLayout()
+            for (child in component.components) {
+                layoutTree(child)
+            }
+        }
+    }
+
+    private fun boundsIn(root: Container, target: Component): Rectangle {
+        val topLeft = SwingUtilities.convertPoint(target.parent, Point(target.x, target.y), root)
+        return Rectangle(topLeft.x, topLeft.y, target.width, target.height)
     }
 
     private fun waitUntil(timeoutMs: Long = 20_000L, predicate: () -> Boolean) {
