@@ -18,6 +18,18 @@ Inspired by CPH (VS Code) and KHelper, **MyCPAssistant** integrates with the [Co
 
 ---
 
+## 📸 Screenshots
+
+| Test Runner (`All Passed`) | Side-by-Side Diff Viewer |
+|---|---|
+| ![MyCPAssistant Test Runner](docs/screenshots/01-test-runner-passed.jpg) | ![MyCPAssistant Side-by-Side Diff](docs/screenshots/02-side-by-side-diff.jpg) |
+
+| Single Compilation Error Banner | Plugin Settings |
+|---|---|
+| ![MyCPAssistant Compilation Error](docs/screenshots/03-compilation-error.jpg) | ![MyCPAssistant Settings](docs/screenshots/04-settings.jpg) |
+
+---
+
 ## ⌨️ Shortcuts
 
 | Shortcut | Action |
